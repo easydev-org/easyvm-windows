@@ -131,7 +131,14 @@ def unpack_if_wrapped(raw: pathlib.Path, dest: pathlib.Path) -> None:
 async def prepare(work: pathlib.Path) -> None:
     work = pathlib.Path(work)
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-windows")
-    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
+    # A LONG READ TIMEOUT, BECAUSE THIS STAGE PULLS SEVEN GIGABYTES.
+    #
+    # MEASURED on runs 46582467551 and 46582487976: the default 120 s read timeout fired as
+    #     RuntimeError: <urlopen error The write operation timed out>
+    # while pulling `iso-windows11` (7,378 MiB). The socket timeout is per read, but a registry that
+    # throttles a large layer can pause for longer than two minutes; 600 s is the value that matters
+    # here and it changes nothing about what is downloaded or verified afterwards.
+    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""), timeout=600.0)
 
     to_push = []
     for filename, tag, sha, size in MEDIA:
