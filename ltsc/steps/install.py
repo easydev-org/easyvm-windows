@@ -289,6 +289,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     await step.sleep(3)
                     continue
                 b = await asyncio.to_thread(mean_brightness, frame)
+                # A FIRMWARE SCREEN IS NOT THE INSTALLER'S PROGRESS PAGE, HOWEVER DARK IT IS.
+                # MEASURED on run 46584911889's own recording: the `Press any key` frame is mean 1.15
+                # and the boot-device menu 3.0 - BOTH INSIDE the 0.3..2.0 band - so brightness alone
+                # cannot separate them. `any_key_showing` is the test that already knows a firmware
+                # screen by shape, and it is asked first.
+                if await asyncio.to_thread(any_key_showing, frame):
+                    step.note("a firmware screen is still up (mean %.2f) - not the progress page"
+                              % b)
+                    await step.sleep(5)
+                    continue
                 if INSTALLING_MEAN_MIN <= b <= INSTALLING_MEAN_MAX:
                     step.note("the install's progress page is up (mean %.2f)" % b)
                     break
