@@ -165,6 +165,63 @@ def test_no_leg_boots_a_qcow2() -> None:
     assert not offenders, "\\n    ".join(["a leg still names qcow2:"] + offenders)
 
 
+def test_every_name_a_leg_uses_is_defined_in_it() -> None:
+    """A LEG MUST NOT NAME A CONSTANT IT NEVER DEFINES.
+
+    = MEASURED ON RUN 46629665122, AND IT COST A WHOLE RUN IN SIXTEEN SECONDS ===========
+
+        File ".../11/steps/install.py", line 345, in run
+            page_budget = {"login": OOBE_BUDGET, ...}
+        NameError: name 'OOBE_BUDGET' is not defined
+
+    `OOBE_BUDGET` was introduced by 9e03b78 to give the account tile its own budget, used in `run`,
+    and never defined at module level. Python only notices when that line executes, which is after
+    the boot and after the progress page - so the leg fails at the LAST POSSIBLE MOMENT, on a name
+    rather than on a page, and the log above it says the install is proceeding normally.
+
+    A `NameError` is the one fault a static check catches for free. This binds every name the module
+    binds ANYWHERE - imports at any depth, assignments, loop and comprehension targets, function and
+    lambda arguments, `with ... as`, `except ... as` - and then asks whether anything it READS was
+    never bound. It is deliberately generous about where a binding lives: the point is not scoping,
+    it is a name that appears exactly once in the file, always as a read.
+    """
+    import builtins
+
+    bound = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__"}
+    offenders = []
+    for leg in LEGS:
+        path = HERE / leg / "steps" / "install.py"
+        if not path.exists():
+            continue
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    bound.add((a.asname or a.name).split(".")[0])
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                bound.add(n.id)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                a = n.args
+                for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                    bound.add(arg.arg)
+                for arg in (a.vararg, a.kwarg):
+                    if arg is not None:
+                        bound.add(arg.arg)
+                if not isinstance(n, ast.Lambda):
+                    bound.add(n.name)
+            elif isinstance(n, ast.ClassDef):
+                bound.add(n.name)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                bound.add(n.name)
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                bound.update(n.names)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in bound:
+                offenders.append("%s:%d reads `%s`, which this leg never binds"
+                                 % (leg, n.lineno, n.id))
+    assert not offenders, "\n    ".join(["a leg names something it never defines:"] + offenders)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

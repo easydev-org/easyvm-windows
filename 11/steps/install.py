@@ -67,6 +67,7 @@ from lib import walk  # noqa: E402
 BOOT_BUDGET = 30 * 60        # firmware + WinPE + the image being applied
 INSTALL_BUDGET = 40 * 60     # the `Installing N%` page's whole life
 PAGE_BUDGET = 90             # one page arriving
+OOBE_BUDGET = 30 * 60        # the `Installing` page's tail through the account tile
 DESKTOP_BUDGET = 20 * 60     # the account tile through to the desktop
 DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
@@ -95,15 +96,12 @@ PIXEL_THRESHOLD = 0.15
 # window and on the desktop, because both have something drawn at those rows.
 PRESS_ANY_KEY_STRIP = (300, 38, 940, 78)
 
-# `Installing N%` IS RECOGNISED BY ITS BRIGHTNESS, not its pixels: the percentage changes every
-# second. MEASURED across the page: mean 0.6..0.8, and the OOBE that follows is 15..19 - a whole
-# order of magnitude apart. The band below is the middle of that gap.
-# THE BAND, NOT A CEILING. MEASURED across windows 11's own recording: the progress page is
-# mean 0.6..0.8, the firmware's boot-device menu is 3.0..4.6, and a blanked screen is 0.0. A
-# `<= 4.0` test therefore passed ON THE BOOT MENU (MEASURED on run 46584720856: step 2 finished in
-# ZERO seconds) and the leg then waited for `login` on a screen that was never the installer.
+# THE PROGRESS PAGE, BY TWO MEASUREMENTS THAT MUST AGREE - see `progress_page_showing`. A band alone
+# passed on the TianoCore splash (mean 1.15) and the ink test alone passes on the desktop; only a
+# DARK frame whose ink reaches y≈939 is the installer. MEASURED on run 46629665122.
 INSTALLING_MEAN_MIN = 0.3
 INSTALLING_MEAN_MAX = 2.0
+INSTALLING_INK_BOTTOM = 900
 
 # THE OOBE'S STAGES, AS WORDS. MEASURED with pytesseract at t=1180, 1250, 1300.
 OOBE_STAGES = (
@@ -166,17 +164,44 @@ def diff_from(frame, name: str) -> float:
                               rect, threshold=PIXEL_THRESHOLD)
 
 
-def mean_brightness(frame) -> float:
-    """The whole frame's average level, 0..255 - for the one page whose PICTURE cannot be compared.
+def progress_page_showing(frame) -> bool:
+    """True only on the installer's own `Installing N%` page.
 
-    MEASURED: `Installing N%` is 0.6..0.8 and the OOBE after it is 15..19. A picture test cannot be
-    used on the first because its percentage changes every second.
+    = TWO MEASUREMENTS, BECAUSE EITHER ONE ALONE PASSES ON SOMETHING ELSE ================
+
+    A PICTURE cannot do it: the percentage is part of the picture, so two frames of the same page
+    seconds apart differ.
+
+    A BRIGHTNESS BAND alone cannot do it, and that is the fault that cost a run. MEASURED on run
+    46629665122: `Installing` was declared up NINE SECONDS after the boot, while the screen was the
+    TianoCore splash - mean 1.15, inside any band wide enough to hold the progress page at 0.6..0.8.
+
+    INK AT THE BOTTOM alone cannot do it either: the desktop reaches the bottom of the frame too.
+
+    SO IT IS BOTH, AND MEASURED OVER EVERY FRAME OF THE RECORDINGS ON THIS MACHINE:
+
+        screen                mean      ink stops at   dark?  bottom?
+        `Press any key`       0.34      y  71          yes    no
+        TianoCore splash      1.15      y 568          yes    NO     <- the fault
+        `Installing N%`       0.67      y 939          yes    YES
+        the sysprep window    7.33      y 939          NO     yes
+        the desktop         139.40      y1079          NO     yes
+
+    `Your computer may restart a few times.` is drawn at y≈939 and is the lowest thing on the page,
+    which is why the progress page is the only DARK frame that reaches the bottom. MEASURED:
+    accepting (0.3 <= mean <= 2.0) AND (ink stops at y >= 900) takes 419 frames of windows 11's own
+    recording and 187 of ltsc's - the progress page and its own tail, contiguous - and NONE of the
+    14 frames of the failed boot, none of w10's, and none of the desktop or OOBE.
     """
     import io
     import numpy as np
     from PIL import Image
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    return float(a.mean())
+    if not (INSTALLING_MEAN_MIN <= float(a.mean()) <= INSTALLING_MEAN_MAX):
+        return False
+    rows = np.where((a > 90).any(axis=1))[0]
+    return bool(len(rows)) and int(rows.max()) >= INSTALLING_INK_BOTTOM
+
 
 
 def any_key_showing(frame) -> bool:
@@ -261,6 +286,38 @@ def any_key_showing(frame) -> bool:
 
 
 
+async def answer_the_firmware(step, vm) -> None:
+    """PRESS RETURN WHENEVER A FIRMWARE SCREEN IS UP, AND NOTHING OTHERWISE.
+
+    = THE PROMPT COMES BACK, AND ONE PRESS IS NOT ENOUGH ==============================
+
+    MEASURED on windows 11's own recording, frame by frame at 1 fps:
+
+        t=3..5     `Press any key to boot from CD or DVD`   (mean 0.34, ink y 46..71)
+        t=6        black
+        t=7..14    the TianoCore logo                        (mean 1.15, ink y 511..568)
+        ...
+        t=656..658 `Press any key to boot from CD or DVD`    <- THE SAME PROMPT, TEN MINUTES LATER
+        t=690..    `Installing N%`                            <- the install only starts here
+
+    So the firmware does not ask once: it asks, the DVD is not taken, it asks again. A step that
+    waits for one prompt, presses Return once and moves on (what this leg used to do) leaves the
+    guest sitting at the second prompt with no one to answer it.
+
+    = AND IT IS NOT A BLIND LOOP OF KEYSTROKES ========================================
+
+    This presses only when a frame IS a firmware screen, so it cannot send a Return into Setup and
+    activate an unmeant default control. `any_key_showing` is the same measurement the page tests
+    use. The caller cancels this task the moment the page it is waiting for arrives.
+    """
+    while True:
+        frame = await vm.screenshot()
+        if await asyncio.to_thread(any_key_showing, frame):
+            step.note("a firmware screen is up - pressing Return")
+            await vm.key("ret")
+        await asyncio.sleep(2 * SETTLE_SCALE)
+
+
 # = THE WALK ============================================================================
 
 
@@ -292,46 +349,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # = 1 - THE FIRMWARE'S PROMPT. Answered once, by a measurement: MEASURED, the line is still
         # on screen at t=658, so "press three times early" can miss it and "press six times" can
         # land on Setup's own Cancel.
+        # 1 - THE FIRMWARE. It asks for a key MORE THAN ONCE (MEASURED: t=3 and again at t=656 on
+        # windows 11's recording), so answering it is a task that runs until the installer's own page
+        # arrives, not a single press. It presses only on frames that really are firmware screens.
         log_step("1 - the firmware asks for a key to boot from the DVD")
-        async with budget(PAGE_BUDGET, "the firmware's boot prompt") as step:
-            while True:
-                frame = await vm.screenshot()
-                if await asyncio.to_thread(any_key_showing, frame):
-                    step.note("the prompt is on screen - pressing Return, once")
-                    await vm.key("ret")
-                    await asyncio.sleep(3 * SETTLE_SCALE)
-                    break
-                step.note("waiting for the firmware's prompt")
-                await step.sleep(3)
 
         # = 2 - THE INSTALL'S OWN PROGRESS PAGE, waited out by its brightness. This is the ONE page
         # given a brightness test, because its percentage is part of the picture.
         log_step("2 - the image is applied (`Installing N%%`)")
         async with budget(INSTALL_BUDGET, "the install's progress page") as step:
-            while True:
-                frame = await vm.screenshot()
-                if frame.width != 1920:
-                    step.note("waiting for 1920x1080 (this frame is %dx%d)"
-                              % (frame.width, frame.height))
-                    await step.sleep(3)
-                    continue
-                b = await asyncio.to_thread(mean_brightness, frame)
-                # A FIRMWARE SCREEN IS NOT THE INSTALLER'S PROGRESS PAGE, HOWEVER DARK IT IS.
-                # MEASURED on run 46584911889's own recording: the `Press any key` frame is mean 1.15
-                # and the boot-device menu 3.0 - BOTH INSIDE the 0.3..2.0 band - so brightness alone
-                # cannot separate them. `any_key_showing` is the test that already knows a firmware
-                # screen by shape, and it is asked first.
-                if await asyncio.to_thread(any_key_showing, frame):
-                    step.note("a firmware screen is still up (mean %.2f) - not the progress page"
-                              % b)
+            answering = asyncio.create_task(answer_the_firmware(step, vm))
+            try:
+                while True:
+                    frame = await vm.screenshot()
+                    if frame.width != 1920:
+                        step.note("waiting for 1920x1080 (this frame is %dx%d)"
+                                  % (frame.width, frame.height))
+                        await step.sleep(3)
+                        continue
+                    # SEE `progress_page_showing` FOR WHY THIS IS TWO MEASUREMENTS AND NOT ONE.
+                    if await asyncio.to_thread(progress_page_showing, frame):
+                        step.note("the install's progress page is up")
+                        break
+                    step.note("not the progress page yet")
                     await step.sleep(5)
-                    continue
-                if INSTALLING_MEAN_MIN <= b <= INSTALLING_MEAN_MAX:
-                    step.note("the install's progress page is up (mean %.2f)" % b)
-                    break
-                step.note("not the progress page yet (mean %.2f, the band is %.1f..%.1f)"
-                          % (b, INSTALLING_MEAN_MIN, INSTALLING_MEAN_MAX))
-                await step.sleep(10)
+            finally:
+                answering.cancel()
 
         # = 3 - THE PAGE SEQUENCE, ONE WAIT EACH. Every page below is a picture over its own
         # rectangle and is waited for exactly ONCE; a wait that runs out ends the leg.
@@ -340,8 +383,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("%d - %s" % (n, page))
             # THE OOBE IS NOT A PAGE ARRIVING IN 90 s. MEASURED on windows 11's recording: the
             # `Installing N%` page holds for 450 s and the OOBE's three stages come after it, so the
-            # wait for the account tile is given OOBE_BUDGET - the same number the windows 11 file
-            # uses for it - while the desktop keeps its own.
+            # wait for the account tile gets OOBE_BUDGET while the desktop keeps its own.
             page_budget = {"login": OOBE_BUDGET, "desktop": DESKTOP_BUDGET}.get(page, PAGE_BUDGET)
             async with budget(page_budget, "the %s page" % page) as step:
                 await walk.wait_for_page(step, vm, page,

@@ -216,6 +216,38 @@ def any_key_showing(frame) -> bool:
 
 
 
+async def answer_the_firmware(step, vm) -> None:
+    """PRESS RETURN WHENEVER A FIRMWARE SCREEN IS UP, AND NOTHING OTHERWISE.
+
+    = THE PROMPT COMES BACK, AND ONE PRESS IS NOT ENOUGH ==============================
+
+    MEASURED on windows 11's own recording, frame by frame at 1 fps:
+
+        t=3..5     `Press any key to boot from CD or DVD`   (mean 0.34, ink y 46..71)
+        t=6        black
+        t=7..14    the TianoCore logo                        (mean 1.15, ink y 511..568)
+        ...
+        t=656..658 `Press any key to boot from CD or DVD`    <- THE SAME PROMPT, TEN MINUTES LATER
+        t=690..    `Installing N%`                            <- the install only starts here
+
+    So the firmware does not ask once: it asks, the DVD is not taken, it asks again. A step that
+    waits for one prompt, presses Return once and moves on (what this leg used to do) leaves the
+    guest sitting at the second prompt with no one to answer it.
+
+    = AND IT IS NOT A BLIND LOOP OF KEYSTROKES ========================================
+
+    This presses only when a frame IS a firmware screen, so it cannot send a Return into Setup and
+    activate an unmeant default control. `any_key_showing` is the same measurement the page tests
+    use. The caller cancels this task the moment the page it is waiting for arrives.
+    """
+    while True:
+        frame = await vm.screenshot()
+        if await asyncio.to_thread(any_key_showing, frame):
+            step.note("a firmware screen is up - pressing Return")
+            await vm.key("ret")
+        await asyncio.sleep(2 * SETTLE_SCALE)
+
+
 async def name_oobe_stages(step, vm: AsyncEasyVM) -> None:
     """Name the OOBE's stages in the log, so a slow run says where it is.
 
@@ -258,18 +290,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await walk.record(vm, work)
 
     try:
-        # 1 - THE FIRMWARE'S PROMPT, answered once by a measurement.
+        # 1 - THE FIRMWARE. It asks for a key MORE THAN ONCE, so answering it is a task that runs
+        # until Windows Setup's own page arrives, not a single press.
         log_step("1 - the firmware asks for a key to boot from the DVD")
-        async with budget(PAGE_BUDGET, "the firmware's boot prompt") as step:
-            while True:
-                frame = await vm.screenshot()
-                if await asyncio.to_thread(any_key_showing, frame):
-                    step.note("the prompt is on screen - pressing Return, once")
-                    await vm.key("ret")
-                    await asyncio.sleep(3 * SETTLE_SCALE)
-                    break
-                step.note("waiting for the firmware's prompt")
-                await step.sleep(3)
 
         # 2 - THE PAGE SEQUENCE: Setup, then the desktop, each waited for ONCE over its own
         #     rectangle. Setup's two passes are the same picture, so one wait covers both - the
@@ -279,7 +302,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         #     desktop picture is what ends that stretch.
         log_step("2 - Windows Setup applies the image (both passes, across its own reboot)")
         async with budget(SETUP_BUDGET, "Windows Setup") as step:
-            await walk.wait_for_page(step, vm, "setup", lambda f: diff_from(f, "setup"), work)
+            answering = asyncio.create_task(answer_the_firmware(step, vm))
+            try:
+                await walk.wait_for_page(step, vm, "setup", lambda f: diff_from(f, "setup"), work)
+            finally:
+                answering.cancel()
 
         log_step("3 - the desktop (the OOBE in between is named stage by stage)")
         async with budget(DESKTOP_BUDGET, "the desktop") as step:
