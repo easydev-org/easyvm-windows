@@ -229,7 +229,23 @@ def any_key_showing(frame) -> bool:
     if not (h >= 250 and w >= 250 and w < 1800 and h < 900):
         return False
     top = a[y0:min(y0 + 30, y1), x0:x1] > 90
-    return float(top.mean()) < 0.35
+    if float(top.mean()) >= 0.35:
+        return False                  # a solid title bar: the sysprep window, not a menu
+    # = AND THE INSTALLER'S PROGRESS PAGE IS NOT A FIRMWARE SCREEN =====================
+    #
+    # MEASURED, and it is the fault that made windows 11 wait 2400 s for a page that was on screen:
+    #
+    #     w11 firmware menu   ink y 378..701          <- a box in the middle
+    #     w11 `Press any key`  ink y  46.. 71 and 125..158   <- text at the top
+    #     w11 `Installing N%` ink y 504..939, mean 3.02     <- ALSO small, ALSO framed, ALSO empty
+    #                                                            at the top - every test above passes
+    #
+    # THE DIFFERENCE IS WHERE THE INK STOPS. A firmware screen's last ink is at or above y=760; the
+    # installer's progress page draws down to the bottom line (`Your computer may restart a few
+    # times.`) at y≈939. MEASURED on all four frames.
+    if y1 >= 800:
+        return False
+    return True
 
 
 
