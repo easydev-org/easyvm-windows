@@ -68,7 +68,7 @@ BOOT_BUDGET = 30 * 60        # firmware + WinPE + the image being applied
 INSTALL_BUDGET = 40 * 60     # the `Installing N%` page's whole life
 PAGE_BUDGET = 90             # one page arriving
 DESKTOP_BUDGET = 20 * 60     # the account tile through to the desktop
-DISK_GB = 25
+DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 

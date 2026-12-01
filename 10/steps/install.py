@@ -55,7 +55,7 @@ BOOT_BUDGET = 30 * 60
 SETUP_BUDGET = 60 * 60       # both Setup passes, across the reboot between them
 PAGE_BUDGET = 90
 DESKTOP_BUDGET = 15 * 60
-DISK_GB = 25
+DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 

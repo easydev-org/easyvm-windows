@@ -83,7 +83,7 @@ jobs:
       disks_repository: ${{ inputs.disks_repository }}
       # THE DISK THE LEG MAKES ITSELF. `create_disk` truncates 25 GiB of sparse raw; the number
       # here is the PUBLISH floor for this family, which is what the publish step checks.
-      disk_gb: "25"
+      disk_gb: "128"
       user: vmuser
       password: admin1
       stages: |
