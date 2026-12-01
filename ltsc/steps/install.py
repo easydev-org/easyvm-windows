@@ -514,6 +514,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     finally:
         await vm.stop()
 
+    # = THE STAGE PUBLISHES `out`, SO THE DISK MUST CARRY THAT NAME ===================
+    #
+    # MEASURED on run 46679387362 (a leg that PASSED): the publish step said
+    #
+    #     no disk at .../windows-11.raw to publish (the script may not write one)
+    #
+    # because everything above installs into `disk.raw` while `out` - assigned near the top and
+    # never used - names the file the stage looks for. A green leg produced no artifact.
+    disk = walk.publish_ready(disk, out)
+
     size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
     if size_mib < 512:
         raise SystemExit("the disk allocates only %d MiB after the install" % size_mib)
