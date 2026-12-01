@@ -175,16 +175,37 @@ def mean_brightness(frame) -> float:
 
 
 def any_key_showing(frame) -> bool:
-    """True while the firmware's `Press any key to boot from CD or DVD` line is on a black frame."""
+    """True while the firmware is asking for a key - BY ITS WORDS, ON AN OTHERWISE BLACK FRAME.
+
+    = THE STRIP WAS RIGHT FOR ONE GUEST AND WRONG FOR ANOTHER ==========================
+
+    windows 11's firmware draws `Press any key to boot from CD or DVD.` at x 314..920, y 45..71.
+    MEASURED on windows 10 run 46583312505: its firmware draws the warning at x 0..420, y 125..158 -
+    the SAME sentence, a different row - so the strip test read False for ninety seconds and the
+    leg timed out while console.log showed
+
+        Press any key to boot from CD or DVD......
+        BdsDxe: failed to start Boot0002 "UEFI QEMU DVD-ROM" ... : Time out
+        BdsDxe: No bootable option or device was found.
+
+    THE FRAME'S OWN WORDS ARE THE PRECISE TEST AND THEY COST NOTHING HERE: the frame is checked to
+    be black first (a real prompt is the only thing drawn), and OCR on a black frame with one line
+    of text is fast. The black check also rejects the desktop and the sysprep window, which the
+    strip test had to be taught to exclude.
+    """
     import io
     import numpy as np
     from PIL import Image
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    if float(a.mean()) > 1.0:
+    # a real prompt is drawn on a frame that is otherwise black
+    if float(a.mean()) > 6.0 or float((a > 90).mean()) > 0.02:
         return False
-    x1, y1, x2, y2 = PRESS_ANY_KEY_STRIP
-    strip = a[y1:y2, x1:x2]
-    return strip.size > 0 and bool((strip > 90).mean() > 0.004)
+    try:
+        text = frame.read_text().lower()
+    except Exception:  # noqa: BLE001 - OCR is a helper here, never the verdict on its own
+        return False
+    return ("press" in text and "key" in text) or "boot from cd" in text \
+        or "boot manager menu" in text
 
 
 # = THE WALK ============================================================================
