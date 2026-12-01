@@ -166,42 +166,70 @@ def diff_from(frame, name: str) -> float:
                               rect, threshold=PIXEL_THRESHOLD)
 
 
+# WHAT THE FIRMWARE'S PROMPT SAYS, LOWERCASED, AND HOW CLOSE A FRAME MUST BE TO IT.
+#
+# MATCHED BY SIMILARITY, NOT BY SUBSTRING. MEASURED with whole-frame OCR over every prompt frame
+# this repository has, against `difflib.SequenceMatcher`:
+#
+#     w11  `press any key to boot from cd or dvd..`      0.973 / 0.960 / 0.947
+#     ltsc `press any key to boot from cd or dvd..`      0.973 / 0.960
+#     w10  `press any key to boot from cd or DUD...`      0.933   <- DUD, and the ratio absorbs it
+#
+#     w10  `BdsDxe: ... enter the Boot Manager Menu.`     0.365   <- the OTHER press-any-key screen
+#     OOBE `getting things ready for you.`                0.277
+#     `Installing 42% ...`                                0.182
+#     desktop                                              0.291
+#     TianoCore logo (no text at all)                      0.000
+#
+# The nearest prompt is 0.933 and the nearest non-prompt is 0.365: 0.75 sits in the middle of that
+# gap with 0.18 of room below and 0.38 above. A SUBSTRING TEST WOULD NOT DO THIS - it cannot accept
+# `DUD` as `DVD`, and it cannot tell `boot from CD` from `boot ... Boot Manager Menu` except by
+# listing the words to avoid.
+BOOT_PROMPT_TEXT = "press any key to boot from cd or dvd"
+BOOT_PROMPT_RATIO = 0.75
+
+
+def looks_like(text: str, wanted: str = BOOT_PROMPT_TEXT) -> float:
+    """How close the OCR text is to `wanted`, 0..1 - whitespace collapsed, both sides lowercased."""
+    import difflib
+    return difflib.SequenceMatcher(None, " ".join(wanted.lower().split()),
+                                   " ".join(text.lower().split())).ratio()
+
+
 def any_key_showing(frame) -> bool:
-    """True only on `Press any key to boot from CD or DVD` - the one firmware screen that wants a key.
+    """True only on `Press any key to boot from CD or DVD` - the prompt that TAKES THE DVD.
 
-    = BOTH A SHAPE AND A SENTENCE, BECAUSE EACH ALONE PASSES ON THE WRONG SCREEN ========
+    = TWO SCREENS SAY `press any key` AND ONLY ONE OF THEM WANTS A RETURN ==============
 
-    This function is what `answer_the_firmware` consults before sending a Return, so a false True
-    is not a wasted keystroke: MEASURED on run 46612869570, a looser version pressed Return **316
-    times in thirteen minutes** and the install never started. The walk records the worse form
-    (run 44468093359): Returns landed on Setup's `Cancel`, which holds the focus, and
-    `Are you sure you want to quit?` sat there for two hours.
+    MEASURED on w10's own recording:
 
-    = THE SHAPE =======================================================================
+        `Press any key to boot from CD or DVD...`                     press: the DVD boots
+        `BdsDxe: Press any key to enter the Boot Manager Menu.`       DO NOT press: it opens a
+                                                                      menu and the leg sits in it
 
-    MEASURED on every low-lit single-band frame of all three recordings:
+    `looks_like` separates them at 0.933 against 0.365. A test for the words `press any key` matches
+    both; a substring test cannot absorb the `DUD` that this OCR really does produce.
 
-        screen                     h     w      OCR
-        `Press any key`           25   605     `Press any key to boot from CD or DVD..`
-        `Press any key` (w10)     33   420     the same sentence
-        `Press any key` (w10)     14   308     the same sentence at a different height
-        TianoCore logo            77   260     -
-        Boot Manager Menu         57   192     -
-        boot-device menu         573  1149     -
-        `Getting things ready...` 36   461     Getting things ready for you.
-        `Almost there.`           26   217     Almost there.
-        `Display output is not...` 12  228     Display output is not active.
+    = THE SHAPE COMES FIRST, AND IT DECIDES WHETHER OCR IS WORTH ITS THIRD OF A SECOND =======
 
-    So the shape is ONE SHORT WIDE BAND (h <= 60, w >= 200). It is not "near the top": the w10
-    prompt was measured at y=305 and the w11 one at y=46 on the same image.
+    MEASURED:
 
-    = AND THE SENTENCE, BECAUSE THE OOBE'S LINES HAVE THE SAME SHAPE ===================
+        screen                    mean   ink y       h     w
+        `Press any key` (w11)     0.00    46.. 71    25   605
+        `Press any key` (w10)     0.00   305..319    14   308
+        `Press any key` (w10)     0.00   125..158    33   420
+        TianoCore logo            0.00   511..568    57   192   <- square: excluded by w
+        boot-device menu          0.01     5..578   573  1149   <- tall: excluded by h
+        Setup's own window        0.35   162..917   755   963   <- bright: excluded by mean
 
-    `Getting things ready for you.` (h36 w461) and `Almost there.` (h26 w217) fit the shape exactly
-    and are NOT firmware - they are the OOBE, and a Return there is the Cancel hazard above.
-    MEASURED with the shipped tesseract: the prompt reads on 7 of 7 w11 band frames, 8 of 8 ltsc,
-    and 90 of 90 w10, while the OOBE's lines read as themselves. So the words separate them where
-    geometry cannot, and geometry keeps OCR from ever being asked about a whole page.
+    ONE SHORT WIDE BAND OF INK ON AN ALMOST BLACK FRAME, with no height assumption: the w10 prompt
+    was measured at y=305 and the w11 one at y=46.
+
+    = AND THE CAP ON THE CALLER IS THE REAL TOLERANCE =================================
+
+    `answer_the_firmware` sends at most ANSWER_MAX_RETURNS Returns. Even if this function were
+    wrong, the cost is six keystrokes and then silence - a leg that times out on a NAMED page, not
+    the 316 keystrokes MEASURED on run 46612869570.
     """
     import io
     import numpy as np
@@ -216,12 +244,12 @@ def any_key_showing(frame) -> bool:
     h = int(ys.max()) - int(ys.min())
     w = int(xs.max()) - int(xs.min())
     if not (h <= 60 and w >= 200):
-        return False                  # a logo, a menu, or a console: not the prompt
+        return False                  # a logo, a menu or a console: not the prompt
     try:
-        text = frame.read_text().lower()
+        text = frame.read_text()
     except Exception:                 # noqa: BLE001 - if OCR cannot run, do not press
         return False
-    return "press any key" in text or "boot from cd" in text
+    return looks_like(text) >= BOOT_PROMPT_RATIO
 
 
 

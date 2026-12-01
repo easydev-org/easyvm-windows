@@ -256,6 +256,55 @@ def test_the_keyboard_helper_is_capped() -> None:
     assert not problems, "\n    ".join(["a key helper is not bounded:"] + problems)
 
 
+def test_the_prompt_is_matched_by_similarity_with_room_around_the_threshold() -> None:
+    """`Press any key to boot from CD or DVD` MUST MATCH AS A WHOLE SENTENCE, WITH TOLERANCE.
+
+    = MEASURED, AND IT IS WHY A SUBSTRING TEST WOULD NOT DO ===========================
+
+    Whole-frame OCR over the prompt frames this repository has, ratio to the sentence:
+
+        w11  `press any key to boot from cd or dvd..`      0.973 / 0.960 / 0.947
+        ltsc `press any key to boot from cd or dvd..`      0.973 / 0.960
+        w10  `press any key to boot from cd or DUD...`      0.933   <- the OCR reads DUD for DVD
+
+        w10  `BdsDxe: ... enter the Boot Manager Menu.`     0.365   <- ALSO says "press any key"
+        OOBE `getting things ready for you.`                0.277
+        `Installing 42% ...`                                0.182
+        desktop                                              0.291
+        TianoCore logo (no words)                            0.000
+
+    A SUBSTRING test for `boot from cd` happens to pass on all of these, but it cannot absorb the
+    `DUD` if the engine ever misreads the other word, and it has no margin to report. A ratio can:
+    the nearest prompt is 0.933 and the nearest non-prompt 0.365, so the threshold must sit between
+    them with room on BOTH sides.
+    """
+    problems = []
+    for leg in LEGS:
+        mod = _module(leg)
+        ratio = getattr(mod, "BOOT_PROMPT_RATIO", None)
+        looks = getattr(mod, "looks_like", None)
+        if not callable(looks):
+            problems.append("%s: no `looks_like`" % leg)
+            continue
+        if not isinstance(ratio, float) or not (0.5 < ratio < 0.9):
+            problems.append("%s: BOOT_PROMPT_RATIO is %r, not in the gap" % (leg, ratio))
+            continue
+        # the sentence itself, with the tails OCR really produces
+        for text, want in (("Press any key to boot from CD or DVD..", True),
+                           ("Press any key to boot from CD or DVD......", True),
+                           ("Press any key to boot from CD or DUD...", True),
+                           ("BdsDxe: No bootable option or device was found. "
+                            "BdsDxe: Press any key to enter the Boot Manager Menu.", False),
+                           ("Getting things ready for you.", False),
+                           ("Almost there.", False),
+                           ("", False)):
+            got = looks(text) >= ratio
+            if got != want:
+                problems.append("%s: %r -> %s, wanted %s (%.3f)"
+                                % (leg, text[:40], got, want, looks(text)))
+    assert not problems, "\n    ".join(["the prompt matcher has no margin:"] + problems)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
