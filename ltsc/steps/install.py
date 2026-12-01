@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""windows 11 IoT Enterprise LTSC — the install as a LIST OF PAGES, each waited for exactly once.
+
+= THE SAME SHAPE AS THE LINUX LEGS =====================================================
+
+    For each page in order:
+
+        WAIT until the frame matches that page's own picture, ONCE, inside a budget that is a real
+        deadline. The comparison is over THAT PAGE'S RECTANGLE - never the whole frame, because a
+        frame carries things that are not the page (a taskbar clock, a percentage).
+
+        THEN press the one thing that page needs, at an ABSOLUTE 1920x1080 coordinate.
+
+    A WAIT THAT RUNS OUT IS THE END OF THE LEG. There is no `except StepTimeout` anywhere in this
+    file: the runner encodes the mp4 and stops the machine, and the last logged step names the page
+    that never arrived.
+
+= THE PAGES, READ OFF THIS LEG'S OWN RECORDING (run 45971402796) ======================
+
+    t=4   .. ~1240  `Press any key to boot from CD or DVD`, then the image being applied
+    t=1260..1477    `Installing N%` / `Please keep your device on.` / `...may restart a few times.`
+    t=1498..1507    `Getting things ready for you.`
+    t=1513..1593    the OOBE: `This might take a few minutes.` / `Please keep your PC on and
+                    plugged in.` / `Almost there.`
+    t=1598..1620    the START MENU (`Welcome to Windows`) - NOT the desktop
+    t=1622.. end    the desktop, stable (t=1700 vs t=1760 differs by 0.0000)
+
+= WHICH OF THOSE ARE PICTURES, AND WHY THE OTHERS ARE NOT =============================
+
+    A PICTURE, over its own rectangle:
+        `login`      the account tile on a blue field                  (nearest other page 0.80)
+        `desktop`    the wallpaper, above the taskbar                  (nearest other page 0.80)
+        `netsh`      the sysprep console window, top-left
+
+    NOT a picture, and each for a measured reason:
+        `Press any key`  a firmware line on a frame that is otherwise black. Measured at
+                         x 314..920, y 45..71 - compared as a strip, and the frame must be black.
+        `Installing N%`  THE PERCENTAGE IS IN THE PICTURE. Measured: t=700 vs t=1100 differs by
+                         0.0049 on the frame, and only 360 pixels are stable-and-drawn across the
+                         whole page - too few to be a reference. It is waited out by its BRIGHTNESS
+                         (mean 0.6..0.8, against 15..19 for the OOBE that follows).
+        the OOBE          three stages that differ by 0.003 as pictures - the same blue field with
+                         one line of text. Their WORDS separate them.
+
+    That is exactly the Linux rule: a page is a picture WHERE a picture can answer, and the two
+    cases a Windows guest adds - a changing number and a firmware line - are the only exceptions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm import SSH
+from easyvm.progress import step as log_step
+
+STEPS = pathlib.Path(__file__).resolve().parent
+
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+# = THE BUDGETS =========================================================================
+
+BOOT_BUDGET = 30 * 60        # firmware + WinPE + the image being applied
+INSTALL_BUDGET = 40 * 60     # the `Installing N%` page's whole life
+PAGE_BUDGET = 90             # one page arriving
+DESKTOP_BUDGET = 20 * 60     # the account tile through to the desktop
+DISK_GB = 25
+
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+# = THE RECTANGLES, ONE PER PAGE, EACH MEASURED =========================================
+
+DESKTOP_RECT = (0, 0, 1920, 1000)       # above the taskbar; its pinned icons and clock differ per run
+
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# = THE THREE THINGS THAT ARE NOT PICTURES, EACH WITH ITS OWN BOUND =====================
+
+# `Press any key to boot from CD or DVD` - MEASURED at x 314..920, y 45..71 on an otherwise black
+# frame. The whole frame must be black too: the strip test alone answered True on the sysprep
+# window and on the desktop, because both have something drawn at those rows.
+PRESS_ANY_KEY_STRIP = (300, 38, 940, 78)
+
+# `Installing N%` IS RECOGNISED BY ITS BRIGHTNESS, not its pixels: the percentage changes every
+# second. MEASURED across the page: mean 0.6..0.8, and the OOBE that follows is 15..19 - a whole
+# order of magnitude apart. The band below is the middle of that gap.
+INSTALLING_MEAN_MAX = 4.0
+
+# THE OOBE'S STAGES, AS WORDS. MEASURED with pytesseract at t=1180, 1250, 1300.
+OOBE_STAGES = (
+    ("copying", ["this", "might", "take", "a", "few", "minutes"]),
+    ("finishing", ["please", "keep", "your", "pc", "on"]),
+    ("wrappingup", ["good", "things", "coming", "your", "way"]),
+)
+
+
+def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
+    """THE INSTALLER'S OWN DISK AND MEDIA, copied from `install.walk`'s `boot` step.
+
+    THREE CDs: the Windows medium, the ANSWER CD (which is what makes Setup ask nothing), and the
+    virtio-win drivers CD.
+
+    `-m 12288` IS NOT COPIED CASUALLY. MEASURED on run 45207826684: this walk's SECOND boot omitted
+    it, qemu's default is 128 MiB, and Windows could not build its boot ramdisk - `0xc0000017`.
+    """
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "12288",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-device", "VGA,xres=1920,yres=1080,vgamem_mb=32",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media1" % answer,
+        "-device", "usb-storage,bus=xhci.0,drive=media1,bootindex=2",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media2" % virtio,
+        "-device", "usb-storage,bus=xhci.0,drive=media2,bootindex=3",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+# = ONE COMPARISON PER PAGE, OVER THAT PAGE'S OWN RECTANGLE =============================
+
+
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle."""
+    # THIS LEG HAS ONE PICTURE PAGE. The account tile and the sysprep window its source leg also
+    # compared do not exist in this family's recording - see the note at the desktop wait.
+    rect = {"desktop": DESKTOP_RECT}[name]
+    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                              rect, threshold=PIXEL_THRESHOLD)
+
+
+def mean_brightness(frame) -> float:
+    """The whole frame's average level, 0..255 - for the one page whose PICTURE cannot be compared.
+
+    MEASURED: `Installing N%` is 0.6..0.8 and the OOBE after it is 15..19. A picture test cannot be
+    used on the first because its percentage changes every second.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float(a.mean())
+
+
+def any_key_showing(frame) -> bool:
+    """True while the firmware's `Press any key to boot from CD or DVD` line is on a black frame."""
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    if float(a.mean()) > 1.0:
+        return False
+    x1, y1, x2, y2 = PRESS_ANY_KEY_STRIP
+    strip = a[y1:y2, x1:x2]
+    return strip.size > 0 and bool((strip > 90).mean() > 0.004)
+
+
+# = THE WALK ============================================================================
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    disk = work / "disk.raw"
+    iso = work / "windows.iso"
+    answer = work / "answer.iso"
+    virtio = work / "virtio-win.iso"
+    for p in (iso, answer, virtio):
+        if not p.exists():
+            raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
+    if not disk.exists():
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
+
+    out = work / os.environ.get("out", "windows-ltsc.raw")
+    user = os.environ.get("user", "vmuser")
+    password = os.environ.get("password", "admin1")
+    creds = SSH(user=user, password=password)
+
+    log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
+    async with budget(BOOT_BUDGET, "boot the installer") as step:
+        await vm.launch(disk=str(disk),
+                        args=install_args(str(disk), str(iso), str(answer), str(virtio)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
+        step.note("qemu answered")
+    await walk.record(vm, work)
+
+    try:
+        # = 1 - THE FIRMWARE'S PROMPT. Answered once, by a measurement: MEASURED, the line is still
+        # on screen at t=658, so "press three times early" can miss it and "press six times" can
+        # land on Setup's own Cancel.
+        log_step("1 - the firmware asks for a key to boot from the DVD")
+        async with budget(PAGE_BUDGET, "the firmware's boot prompt") as step:
+            while True:
+                frame = await vm.screenshot()
+                if await asyncio.to_thread(any_key_showing, frame):
+                    step.note("the prompt is on screen - pressing Return, once")
+                    await vm.key("ret")
+                    await asyncio.sleep(3 * SETTLE_SCALE)
+                    break
+                step.note("waiting for the firmware's prompt")
+                await step.sleep(3)
+
+        # = 2 - THE INSTALL'S OWN PROGRESS PAGE, waited out by its brightness. This is the ONE page
+        # given a brightness test, because its percentage is part of the picture.
+        log_step("2 - the image is applied (`Installing N%%`)")
+        async with budget(INSTALL_BUDGET, "the install's progress page") as step:
+            while True:
+                frame = await vm.screenshot()
+                if frame.width != 1920:
+                    step.note("waiting for 1920x1080 (this frame is %dx%d)"
+                              % (frame.width, frame.height))
+                    await step.sleep(3)
+                    continue
+                b = await asyncio.to_thread(mean_brightness, frame)
+                if b <= INSTALLING_MEAN_MAX:
+                    step.note("the install's progress page is up (mean %.2f)" % b)
+                    break
+                step.note("not the progress page yet (mean %.2f > %.1f)"
+                          % (b, INSTALLING_MEAN_MAX))
+                await step.sleep(10)
+
+        # = 3 - THE DESKTOP, WHICH IS THIS LEG'S ONLY OTHER PICTURE PAGE.
+        #
+        # LTSC HAS NO ACCOUNT TILE: MEASURED on its recording, the OOBE goes from `Almost there.`
+        # straight to the START MENU (t=1598, `Welcome to Windows`) and then to the desktop at
+        # t=1622. There is no login screen to wait for, which is why this leg has one picture page
+        # where windows 11 has two.
+        #
+        # AND THE START MENU IS REFUSED BY THE PICTURE: MEASURED, t=1600 scores 0.2337 against the
+        # desktop and t=1700 scores 0.0000 - so the wait cannot mistake the menu for the end.
+        log_step("3 - the desktop")
+        async with budget(DESKTOP_BUDGET, "the desktop") as step:
+            await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
+
+        # = 4 - A DESKTOP PICTURE ON AN UNWRITTEN DISK IS NOT AN INSTALL. The same floor the
+        # publish step enforces, so a leg that passes here cannot then fail there.
+        written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+        if written < 512:
+            raise SystemExit(
+                "the desktop is on screen but the disk allocates only %d MiB - nothing was written "
+                "to it (the last logged step is the one to read)" % written)
+        log_step("the install is over", "disk %d MiB allocated" % written)
+    finally:
+        await vm.stop()
+
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+    if size_mib < 512:
+        raise SystemExit("the disk allocates only %d MiB after the install" % size_mib)

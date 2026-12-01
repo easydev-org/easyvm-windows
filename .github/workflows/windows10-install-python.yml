@@ -1,0 +1,105 @@
+name: windows10-install-python
+
+# WINDOWS 10 INSTALL AS A PYTHON WALKTHROUGH, the same shape as the twelve Linux legs.
+#
+# WHY A SECOND WORKFLOW RATHER THAN EDITING windows11-install.yml: the two run the SAME guest from
+# DIFFERENT code for a while, so the walk keeps proving what it proved while the Python leg is
+# brought up beside it. When the Python leg has three consecutive passes it becomes the only one,
+# and this comment is the record of why both existed.
+#
+# = THE THREE THINGS THAT DIFFER FROM A LINUX LEG ======================================
+#
+#   1. THE ENGINE. A Windows guest needs the windows plane the Linux legs do not, so the daemon and
+#      client images are the same tags the walk uses (v0.0.4) until a v0.0.5 image is built for
+#      this repository. `image_tag` is an input for exactly that reason.
+#
+#   2. THREE CDs, NOT ONE. The Windows medium, the ANSWER CD (which is what makes Setup ask
+#      nothing) and the virtio-win drivers. `assets` is a map of filename -> tag and takes all
+#      three; the script's `install_args` names each path.
+#
+#   3. THE DISK IS A SPARSE RAW FILE (disk.raw), by instruction. `walk.create_disk` makes it
+#      host-side with `truncate`, and the publish step measures `du` rather than `stat`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr repository that holds the medium and the answer CD"
+        default: "easydev-org/easyvm-windows"
+      daemon_image_tag:
+        description: "the easyvm daemon image"
+        default: "v0.0.4"
+      client_image_tag:
+        description: "the easyvm-client image (carries easyvm-run-async and pytesseract)"
+        default: "v0.0.4"
+
+concurrency:
+  group: windows10-install-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ inputs.client_image_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: take the three media out of their tar tags and publish them as files
+        # THIS IS THE MIGRATION EVERY LINUX LEG ALREADY DID. The tags this family has today hold
+        # `.tar` wrappers; a tag is the file now, and this stage writes the file back to the same
+        # tag. Once it has run the tags hold files and this step is a re-push of the same bytes.
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: windows10-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 10/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && needs.prepare.result == 'success'
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: windows10-install-python
+      disks_repository: ${{ inputs.disks_repository }}
+      # THE DISK THE LEG MAKES ITSELF. `create_disk` truncates 25 GiB of sparse raw; the number
+      # here is the PUBLISH floor for this family, which is what the publish step checks.
+      disk_gb: "25"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "windows10-install",
+            "script": "10/steps/install.py",
+            "assets": {
+              "windows.iso": "iso-win10",
+              "answer.iso": "answer-win10",
+              "virtio-win.iso": "iso-virtio-win"
+            },
+            "pull": "",
+            "out": "windows10.raw",
+            "publish": "windows10",
+            "seed": "",
+            "timeout": 175
+          }
+        ]
