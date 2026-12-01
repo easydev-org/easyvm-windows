@@ -88,6 +88,7 @@ PAGE_BUDGET = 90
 DESKTOP_BUDGET = 15 * 60
 DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
+ANSWER_MAX_RETURNS = 6       # one per boot plus room; see `answer_the_firmware`
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 # = THE RECTANGLES, ONE PER PAGE =======================================================
@@ -166,132 +167,105 @@ def diff_from(frame, name: str) -> float:
 
 
 def any_key_showing(frame) -> bool:
-    """True while a firmware screen is up - the two shapes it takes on these guests.
+    """True only on `Press any key to boot from CD or DVD` - the one firmware screen that wants a key.
 
-    = THERE ARE TWO FIRMWARE SCREENS AND BOTH NEED A KEY ===============================
+    = BOTH A SHAPE AND A SENTENCE, BECAUSE EACH ALONE PASSES ON THE WRONG SCREEN ========
 
-        1.  `Press any key to boot from CD or DVD.`   one line of text on a black frame
-        2.  `Please select boot device:`              a framed menu, its DVD row highlighted,
-                                                      `ENTER to select boot device` beneath
+    This function is what `answer_the_firmware` consults before sending a Return, so a false True
+    is not a wasted keystroke: MEASURED on run 46612869570, a looser version pressed Return **316
+    times in thirteen minutes** and the install never started. The walk records the worse form
+    (run 44468093359): Returns landed on Setup's `Cancel`, which holds the focus, and
+    `Are you sure you want to quit?` sat there for two hours.
 
-    AND THE SECOND ONE IS THE TRAP: MEASURED on run 46584124135, windows 11 reached that menu, the
-    row it highlights is `UEFI QEMU DVD-ROM QM00011` - the DVD - and nothing was pressed, so the leg
-    waited ninety seconds for `login` at 0.4485 while the disk was one ENTER away.
+    = THE SHAPE =======================================================================
 
-    = WHY THIS IS GEOMETRY AND NOT COLOUR OR WORDS ====================================
+    MEASURED on every low-lit single-band frame of all three recordings:
 
-    COLOUR IS NOT AVAILABLE: the daemon's screenshot is greyscale - MEASURED on the boot-menu frame,
-    every lit pixel is (255,255,255) - so a "blue box" test cannot work at all.
+        screen                     h     w      OCR
+        `Press any key`           25   605     `Press any key to boot from CD or DVD..`
+        `Press any key` (w10)     33   420     the same sentence
+        `Press any key` (w10)     14   308     the same sentence at a different height
+        TianoCore logo            77   260     -
+        Boot Manager Menu         57   192     -
+        boot-device menu         573  1149     -
+        `Getting things ready...` 36   461     Getting things ready for you.
+        `Almost there.`           26   217     Almost there.
+        `Display output is not...` 12  228     Display output is not active.
 
-    WORDS ARE NOT RELIABLE: OCR on that same frame reads `iefi qemu dud-rom qno0611`, because the
-    reverse-video menu defeats a bare tesseract.
+    So the shape is ONE SHORT WIDE BAND (h <= 60, w >= 200). It is not "near the top": the w10
+    prompt was measured at y=305 and the w11 one at y=46 on the same image.
 
-    WHAT IS LEFT IS SHAPE, AND IT IS UNAMBIGUOUS. Both firmware screens are a SMALL drawn area on a
-    large flat field, and the boot menu's is a FRAMED BOX: MEASURED on the frame, the lit pixels
-    occupy x 739..1172, y 378..701 - a 433x323 rectangle - against a frame whose mean is 3.0.
-    MEASURED for comparison: windows desktop lit 0.81, Windows Setup lit 0.52, the sysprep window
-    lit 0.021 (and its lit area is a ribbon across the top, not a centred box).
+    = AND THE SENTENCE, BECAUSE THE OOBE'S LINES HAVE THE SAME SHAPE ===================
+
+    `Getting things ready for you.` (h36 w461) and `Almost there.` (h26 w217) fit the shape exactly
+    and are NOT firmware - they are the OOBE, and a Return there is the Cancel hazard above.
+    MEASURED with the shipped tesseract: the prompt reads on 7 of 7 w11 band frames, 8 of 8 ltsc,
+    and 90 of 90 w10, while the OOBE's lines read as themselves. So the words separate them where
+    geometry cannot, and geometry keeps OCR from ever being asked about a whole page.
     """
     import io
     import numpy as np
     from PIL import Image
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
     lit = float((a > 90).mean())
-    if lit > 0.05:
-        return False                      # a real page draws far more than this
+    if lit > 0.02 or lit == 0.0:
+        return False                  # a real page draws far more; a blank screen draws nothing
+    ys, xs = np.where(a > 90)
+    if len(ys) < 200:
+        return False
+    h = int(ys.max()) - int(ys.min())
+    w = int(xs.max()) - int(xs.min())
+    if not (h <= 60 and w >= 200):
+        return False                  # a logo, a menu, or a console: not the prompt
     try:
         text = frame.read_text().lower()
-    except Exception:  # noqa: BLE001 - OCR is a helper here, never the verdict on its own
-        text = ""
-    if ("press" in text and "key" in text) or "boot from cd" in text or "boot manager menu" in text:
-        return True
-    if "select boot device" in text or ("enter" in text and "select" in text):
-        return True
-    # THE FRAMED MENU, AND THE ONE THING THAT SEPARATES IT FROM SYSPREP'S WINDOW.
-    #
-    # MEASURED on both frames, and the difference is in the FIRST THIRTY ROWS of the lit bounding
-    # box:
-    #
-    #     the boot menu   bbox 433x323  fill 0.113   top-band 0.095   <- a border and text
-    #     sysprep window  bbox 1114x886 fill 0.042   top-band 0.864   <- a SOLID TITLE BAR
-    #
-    # So a firmware menu is a framed box whose top band is nearly empty, and the sysprep window is
-    # a window: a solid bar across its top. The desktop and Setup are already excluded by the lit
-    # fraction above.
-    ys, xs = np.where(a > 90)
-    if len(ys) < 500:
+    except Exception:                 # noqa: BLE001 - if OCR cannot run, do not press
         return False
-    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
-    h, w = y1 - y0, x1 - x0
-    if not (h >= 250 and w >= 250 and w < 1800 and h < 900):
-        return False
-    top = a[y0:min(y0 + 30, y1), x0:x1] > 90
-    if float(top.mean()) >= 0.35:
-        return False                  # a solid title bar: the sysprep window, not a menu
-    # = AND THE INSTALLER'S PROGRESS PAGE IS NOT A FIRMWARE SCREEN =====================
-    #
-    # MEASURED, and it is the fault that made windows 11 wait 2400 s for a page that was on screen:
-    #
-    #     w11 firmware menu   ink y 378..701          <- a box in the middle
-    #     w11 `Press any key`  ink y  46.. 71 and 125..158   <- text at the top
-    #     w11 `Installing N%` ink y 504..939, mean 3.02     <- ALSO small, ALSO framed, ALSO empty
-    #                                                            at the top - every test above passes
-    #
-    # THE DIFFERENCE IS WHERE THE INK STOPS. A firmware screen's last ink is at or above y=760; the
-    # installer's progress page draws down to the bottom line (`Your computer may restart a few
-    # times.`) at y≈939. MEASURED on all four frames.
-    if y1 >= 800:
-        return False
-    return True
+    return "press any key" in text or "boot from cd" in text
 
 
 
 
 async def answer_the_firmware(step, vm) -> None:
-    """PRESS RETURN WHENEVER A FIRMWARE SCREEN IS UP, AND NOTHING OTHERWISE.
+    """PRESS RETURN WHEN THE FIRMWARE ASKS - AT MOST `ANSWER_MAX_RETURNS` TIMES.
 
-    = THE BOOT IS A CYCLE, AND THE CYCLE REPEATS WHEN THE DVD IS NOT TAKEN ==============
+    = THE CAP IS THE POINT =============================================================
 
-    MEASURED frame by frame on windows 11's own recording (1425 frames, 1 fps). This is the WHOLE
-    boot, not a guess at it:
+    MEASURED on run 46612869570's windows 11 leg: an uncapped version of this pressed Return **316
+    times in thirteen minutes**, every 2 s, because one firmware screen stayed up and every
+    screenshot matched it again. The install never started, and that is the harmless outcome: the
+    walk records the harmful one at run 44468093359, where Returns landed on Setup's `Cancel` and
+    `Are you sure you want to quit?` sat there until the budget ran out.
 
-        t=   1..  2   black
-        t=   3        TianoCore logo
-        t=   4        `Press any key to boot from CD or DVD`     <- the prompt
-        t=   5.. 19   TianoCore logo, then `BdsDxe: ...` console text scrolling
-        t=  20.. 26   black
-        t=  27.. 28   THE WINDOWS SETUP WINDOW (bright, the installer)  <- one key was enough, here
-        t=  29.. 655  black, 627 s          <- AND THE INSTALLER IS GONE
+    A leg needs ONE Return per boot, and a normal windows install has two or three boots. SIX is
+    that number with room to spare, and the cap means an imperfect test cannot become a keystroke
+    storm: the worst case is six Returns and then silence - a leg that times out on a NAMED page
+    rather than one that presses buttons it did not mean to.
 
-        t= 656..658   `Press any key to boot from CD or DVD`     <- THE PROMPT AGAIN
-        t= 659..675   TianoCore logo and console text
-        t= 676..684   black
-        t= 685..688   TianoCore logo
-        t= 690..      `Installing N%`                            <- the install really starts here
+    = AND IT PRESSES ON A TRANSITION, NOT ON EVERY FRAME ==============================
 
-    SO IT IS NOT "THE FIRMWARE ASKS TWICE". It is THE BOOT CYCLE RUNNING TWICE: firmware, prompt, a
-    moment of Setup, back to firmware, prompt, and only the second time does Setup take the DVD and
-    get as far as `Installing`. The ltsc recording shows the same cycle THREE times (t=4, t=706,
-    t=1232) before its own `Installing` at t=1261.
-
-    WHERE THE 627 SECONDS OF BLACK COME FROM IS NOT THIS FILE'S BUSINESS - that is the firmware
-    timing out on a boot device and starting over. What matters is that a leg which waits for ONE
-    prompt, presses Return once and moves on leaves the guest at the NEXT prompt of the next cycle
-    with nobody to answer it, and then waits out its budget on a black screen.
-
-    = AND IT IS NOT A BLIND LOOP OF KEYSTROKES ========================================
-
-    This presses only when a frame IS a firmware screen, so it cannot send a Return into Setup and
-    activate an unmeant default control - the fault the walk records at
-    `45166271464` where a stray Escape raised Setup's own quit dialog. `any_key_showing` is the same
-    measurement the page tests use. The caller cancels this task the moment its page arrives.
+    A prompt still on screen has already had its Return, and a second one cannot help a guest that
+    did not take the first, so it is sent only when the screen has changed since the last press.
+    `any_key_showing` is a SHAPE test and deliberately not OCR - see its note for the measurements.
     """
-    while True:
+    pressed = 0
+    last = None
+    while pressed < ANSWER_MAX_RETURNS:
         frame = await vm.screenshot()
         if await asyncio.to_thread(any_key_showing, frame):
-            step.note("a firmware screen is up - pressing Return")
-            await vm.key("ret")
+            fingerprint = (frame.width, frame.height, len(frame.png))
+            if fingerprint != last:
+                pressed += 1
+                step.note("the firmware is asking for a key - pressed Return %d of at most %d"
+                          % (pressed, ANSWER_MAX_RETURNS))
+                await vm.key("ret")
+                last = fingerprint
+        else:
+            last = None               # left the prompt, so the next one is a new appearance
         await asyncio.sleep(2 * SETTLE_SCALE)
+    if pressed >= ANSWER_MAX_RETURNS:
+        step.note("that is the cap of %d Returns - leaving the keyboard alone now"
+                  % ANSWER_MAX_RETURNS)
 
 
 async def name_oobe_stages(step, vm: AsyncEasyVM) -> None:

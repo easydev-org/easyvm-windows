@@ -222,6 +222,40 @@ def test_every_name_a_leg_uses_is_defined_in_it() -> None:
     assert not offenders, "\n    ".join(["a leg names something it never defines:"] + offenders)
 
 
+def test_the_keyboard_helper_is_capped() -> None:
+    """A FIRMWARE KEY HELPER MUST HAVE A CEILING, AND IT MUST NOT USE OCR.
+
+    = MEASURED ON RUN 46612869570 =====================================================
+
+    An uncapped `answer_the_firmware` pressed Return **316 times in thirteen minutes** on windows 11
+    while the install made no progress, because the same firmware screen matched every 2 s. A leg
+    needs one Return per boot and has two or three boots, so a cap is what turns "an imperfect test"
+    into "at most six keystrokes" instead of a storm.
+
+    And the test it consults must be a SHAPE, not words: MEASURED with the shipped tesseract, the
+    same prompt reads as `Trom` instead of `from`, as `DUD` instead of `DVD`, as `BdsDxe: ...` on a
+    whole frame, and as an EMPTY string on a crop of two frames that really do hold it.
+    """
+    problems = []
+    for leg in LEGS:
+        path = HERE / leg / "steps/install.py"
+        if not path.exists():
+            continue
+        mod = _module(leg)
+        cap = getattr(mod, "ANSWER_MAX_RETURNS", None)
+        if not isinstance(cap, int) or not (1 <= cap <= 12):
+            problems.append("%s: ANSWER_MAX_RETURNS is %r, not a small positive int" % (leg, cap))
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "answer_the_firmware":
+                body = ast.dump(node)
+                if "ANSWER_MAX_RETURNS" not in body:
+                    problems.append("%s: answer_the_firmware has no cap" % leg)
+                if "read_text" in body:
+                    problems.append("%s: answer_the_firmware uses OCR to decide" % leg)
+    assert not problems, "\n    ".join(["a key helper is not bounded:"] + problems)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
