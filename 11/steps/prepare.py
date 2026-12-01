@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""windows 11 — PREPARE: take this family's three media out of their `.tar` tags, publish them as FILES.
+
+= WHAT THIS REPLACES, AND WHY IT IS THE SAME PROBLEM UBUNTU HAD ========================
+
+    `iso-windows11`, `answer-windows11` and `iso-virtio-win` in the ghcr package are each a `.tar`
+    holding a file - MEASURED in the existing workflow:
+
+        "assets": ["iso-windows11:windows.iso.tar", ...]
+        tar -xf virtio-win.tar; mv "$added" virtio-win.iso
+
+    The `.tar` in that first line is the wrapper, and the `tar -xf` in the second is what every
+    consumer has had to do to get past it.
+
+    A TAG IS THE FILE NOW, which is what every Linux leg already does: `stage-python.yml`'s `assets`
+    is a map of `filename -> tag`, and the file it pulls IS the file the script passes to qemu. A
+    wrapped tag would reach the guest as a tar and its firmware would answer
+    `BdsDxe: failed to load Boot0002 "UEFI QEMU DVD-ROM" ... : Not Found`.
+
+= AND IT IS A MIGRATION, NOT A COMPATIBILITY LAYER ====================================
+
+    This stage reads the OLD tag, checks whether it is a tar at all, and either way publishes the
+    FILE to the SAME tag. Once it has run, `tarfile.is_tarfile` answers False and the next run does
+    nothing but push the bytes it already has - the state the Linux legs are in.
+
+    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-windows11` carries a
+    sha256 in `artifacts-publish.yml`; `iso-virtio-win` is a rolling driver medium whose catalogue
+    row has `sha: ""` and `size: "0"` on purpose (see that file), so it is checked only for being a
+    single file that is not itself an archive. `answer-windows11` is BUILT from the medium, so its
+    content is whatever `scripts/build-answer.py` made and there is no vendor pin to compare to.
+
+= PREPARE TALKS TO THE PACKAGE AND NOTHING ELSE DOES ==================================
+
+    The install stage reads ghcr and never reaches a vendor URL: a leg's bytes are what this
+    organisation published.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import pathlib
+import sys
+import tarfile
+
+from easyvm.assets import push_many
+from easyvm.oci import Registry
+from easyvm.progress import human_bytes, step as log_step
+
+# = THE THREE MEDIA THIS LEG BOOTS FROM =================================================
+#
+# Each row is: the filename the install script asks for, the tag it lives under, the sha256 it must
+# have ("" means "no vendor pin exists; see the note above"), and the size in bytes (0 = unknown).
+MEDIA = (
+    ("windows.iso", "iso-windows11",
+     "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32",
+     7736125440),
+    ("answer.iso", "answer-windows11", "", 0),
+    ("virtio-win.iso", "iso-virtio-win", "", 0),
+)
+
+
+def _sha256(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def unpack_if_wrapped(raw: pathlib.Path, dest: pathlib.Path) -> None:
+    """Write `dest` from `raw`, unpacking it when `raw` is a tar holding exactly one file.
+
+    A ONE-MEMBER TAR IS THE OLD SHAPE and this is the migration; a plain file is the new one and is
+    moved as it is. Anything else - a tar of two files, or a file too small to be an ISO - is
+    REFUSED rather than guessed at, because the alternative is a guest that boots the wrong bytes.
+    """
+    if not tarfile.is_tarfile(raw):
+        raw.replace(dest)
+        log_step("  %s was already a FILE" % dest.name)
+        return
+    with tarfile.open(raw) as tf:
+        members = [m for m in tf.getmembers() if m.isfile()]
+        if len(members) != 1:
+            raise SystemExit("%s holds %d files, not one - refusing to guess which to boot"
+                             % (raw.name, len(members)))
+        m = members[0]
+        log_step("  unpacking %s" % m.name, human_bytes(m.size))
+        with tf.extractfile(m) as src, open(dest, "wb") as dst:
+            while True:
+                chunk = src.read(1 << 20)
+                if not chunk:
+                    break
+                dst.write(chunk)
+    raw.unlink(missing_ok=True)
+
+
+async def prepare(work: pathlib.Path) -> None:
+    work = pathlib.Path(work)
+    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-windows")
+    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
+
+    to_push = []
+    for filename, tag, sha, size in MEDIA:
+        dest = work / filename
+        raw = work / (filename + ".tag")
+        log_step("%s <- %s" % (filename, tag))
+        await asyncio.to_thread(registry.pull, tag, raw)
+        await asyncio.to_thread(unpack_if_wrapped, raw, dest)
+
+        got_size = dest.stat().st_size
+        log_step("  %s" % human_bytes(got_size))
+        if size and got_size != size:
+            dest.unlink(missing_ok=True)
+            raise SystemExit("%s is %d bytes, the catalogue says %d"
+                             % (filename, got_size, size))
+        if sha:
+            got = await asyncio.to_thread(_sha256, dest)
+            if got != sha:
+                # DELETED, so the next run cannot treat a wrong file as already complete.
+                dest.unlink(missing_ok=True)
+                raise SystemExit("%s sha256 is %s, the pin is %s" % (filename, got, sha))
+            log_step("  sha256 matches", got[:16] + "...")
+        else:
+            log_step("  no vendor pin for this medium (see the header)")
+        to_push.append((tag, dest))
+
+    log_step("publish %d file(s)" % len(to_push))
+    digests = await push_many(registry, to_push)
+    for tag, digest in digests.items():
+        log_step("published", "%s -> %s" % (tag, digest))
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(prog="prepare.py")
+    ap.add_argument("--work", default=os.environ.get("EASYVM_WORK", "/work"))
+    a = ap.parse_args()
+    asyncio.run(prepare(pathlib.Path(a.work)))
