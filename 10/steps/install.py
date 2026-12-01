@@ -87,7 +87,31 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 SETUP_RECT = (520, 180, 1390, 420)
 
 # THE DESKTOP, ABOVE ITS TASKBAR - the pinned icons and the clock differ between runs.
-DESKTOP_RECT = (0, 0, 1920, 1000)
+# = THE TOP OF THE WALLPAPER, NOT THE WHOLE SCREEN =================================
+#
+# MEASURED on run 46651530662 (ltsc, FAILED after 2958 s at `the desktop`):
+#
+#     waiting for 'desktop' (0.2338 differs)      <- IDENTICAL for the whole 1200 s budget
+#
+# and the frame saved at failure is a FINISHED LTSC DESKTOP with
+#
+#     *** THE START MENU OPEN ***
+#
+# covering (645,295)-(1280,1035). The desktop had arrived; a menu was on top of it. Because
+# DESKTOP_RECT was (0,0)-(1920,1000) - the whole screen - the menu's pixels were part of every
+# comparison, so the frame could never match its reference no matter how long the wait ran.
+#
+# MEASURED against that same failing frame, the reference and the live screen are identical
+# everywhere the menu does not reach:
+#
+#     (0,0)-(1920,1000)  0.2338   <- the old rectangle, menu included
+#     (0,60)-(1920,260)  0.0000   <- the wallpaper's top band, THE NEW ONE
+#     (0,60)-(600,1000)  0.0000
+#     (1400,60)-(1920,1000) 0.0000
+#
+# The band is above the menu, above the taskbar, and still answers "is this the desktop" - the
+# wallpaper is the one thing a desktop draws that no other page in this leg does.
+DESKTOP_RECT = (0, 60, 1920, 260)
 
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
