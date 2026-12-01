@@ -289,26 +289,41 @@ def any_key_showing(frame) -> bool:
 async def answer_the_firmware(step, vm) -> None:
     """PRESS RETURN WHENEVER A FIRMWARE SCREEN IS UP, AND NOTHING OTHERWISE.
 
-    = THE PROMPT COMES BACK, AND ONE PRESS IS NOT ENOUGH ==============================
+    = THE BOOT IS A CYCLE, AND THE CYCLE REPEATS WHEN THE DVD IS NOT TAKEN ==============
 
-    MEASURED on windows 11's own recording, frame by frame at 1 fps:
+    MEASURED frame by frame on windows 11's own recording (1425 frames, 1 fps). This is the WHOLE
+    boot, not a guess at it:
 
-        t=3..5     `Press any key to boot from CD or DVD`   (mean 0.34, ink y 46..71)
-        t=6        black
-        t=7..14    the TianoCore logo                        (mean 1.15, ink y 511..568)
-        ...
-        t=656..658 `Press any key to boot from CD or DVD`    <- THE SAME PROMPT, TEN MINUTES LATER
-        t=690..    `Installing N%`                            <- the install only starts here
+        t=   1..  2   black
+        t=   3        TianoCore logo
+        t=   4        `Press any key to boot from CD or DVD`     <- the prompt
+        t=   5.. 19   TianoCore logo, then `BdsDxe: ...` console text scrolling
+        t=  20.. 26   black
+        t=  27.. 28   THE WINDOWS SETUP WINDOW (bright, the installer)  <- one key was enough, here
+        t=  29.. 655  black, 627 s          <- AND THE INSTALLER IS GONE
 
-    So the firmware does not ask once: it asks, the DVD is not taken, it asks again. A step that
-    waits for one prompt, presses Return once and moves on (what this leg used to do) leaves the
-    guest sitting at the second prompt with no one to answer it.
+        t= 656..658   `Press any key to boot from CD or DVD`     <- THE PROMPT AGAIN
+        t= 659..675   TianoCore logo and console text
+        t= 676..684   black
+        t= 685..688   TianoCore logo
+        t= 690..      `Installing N%`                            <- the install really starts here
+
+    SO IT IS NOT "THE FIRMWARE ASKS TWICE". It is THE BOOT CYCLE RUNNING TWICE: firmware, prompt, a
+    moment of Setup, back to firmware, prompt, and only the second time does Setup take the DVD and
+    get as far as `Installing`. The ltsc recording shows the same cycle THREE times (t=4, t=706,
+    t=1232) before its own `Installing` at t=1261.
+
+    WHERE THE 627 SECONDS OF BLACK COME FROM IS NOT THIS FILE'S BUSINESS - that is the firmware
+    timing out on a boot device and starting over. What matters is that a leg which waits for ONE
+    prompt, presses Return once and moves on leaves the guest at the NEXT prompt of the next cycle
+    with nobody to answer it, and then waits out its budget on a black screen.
 
     = AND IT IS NOT A BLIND LOOP OF KEYSTROKES ========================================
 
     This presses only when a frame IS a firmware screen, so it cannot send a Return into Setup and
-    activate an unmeant default control. `any_key_showing` is the same measurement the page tests
-    use. The caller cancels this task the moment the page it is waiting for arrives.
+    activate an unmeant default control - the fault the walk records at
+    `45166271464` where a stray Escape raised Setup's own quit dialog. `any_key_showing` is the same
+    measurement the page tests use. The caller cancels this task the moment its page arrives.
     """
     while True:
         frame = await vm.screenshot()
