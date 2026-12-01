@@ -437,7 +437,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not disk.exists():
         await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
-    out = work / os.environ.get("out", "windows11.raw")
+    out = work / os.environ.get("out", "windows-11.raw")
     user = os.environ.get("user", "vmuser")
     password = os.environ.get("password", "admin1")
     creds = SSH(user=user, password=password)

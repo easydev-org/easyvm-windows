@@ -1,4 +1,4 @@
-name: windows11iot-ltsc-install
+name: windows-11iot-ltsc-install
 
 # WINDOWS 11 IOT ENTERPRISE LTSC (x64): INSTALL ONTO A DISK THIS STAGE MAKES, AND PUBLISH IT.
 #
@@ -7,7 +7,7 @@ name: windows11iot-ltsc-install
 # THIS MEDIUM IS THE REASON THE IMAGE SELECTOR IS READ INSTEAD OF TYPED. MEASURED: the IoT LTSC
 # evaluation medium carries ONE OR TWO images, so the consumer medium's index 6 - which is what every
 # Windows answer file in this project used to say - is OUT OF RANGE here, and Setup stops on its image
-# picker. `answer-win11iot-ltsc` is built by reading this medium's own install.wim and asking for the
+# picker. `answer-windows-11iot-ltsc` is built by reading this medium's own install.wim and asking for the
 # image named "IoT Enterprise LTSC"; see scripts/build-answer.sh.
 #
 # THE PRODUCT KEY IS THE LTSC EVALUATION KEY, not the generic Pro key: the Pro key names an edition
@@ -31,7 +31,7 @@ on:
       # a `when:` on an ACTION step was never read - the dispatcher reached `input` before `when`.
       # These walks lean on that shape harder than any others: `answer a quit dialog` is an `input
       # esc` gated on `when [sure]`, and its whole job is to NOT press a key on a screen that is not
-      # asking. MEASURED on windows10-install 45413503395 on v0.0.4: 791 rounds of
+      # asking. MEASURED on windows-10-install 45413503395 on v0.0.4: 791 rounds of
       # `clicked (1035, 620)` and `0.0000 similar`, with ZERO `applies:` or `skipped:` lines in the
       # log - the gate never ran once.
       image_tag:
@@ -39,7 +39,7 @@ on:
         default: "v0.0.4"
 
 concurrency:
-  group: windows11iot-ltsc-install
+  group: windows-11iot-ltsc-install
   cancel-in-progress: true
 
 permissions:
@@ -55,17 +55,17 @@ jobs:
       image_repository: easydev-org/easyvm
       image_tag: ${{ inputs.image_tag }}
       disk_gb: "25"
-      group: windows11iot-ltsc-install
+      group: windows-11iot-ltsc-install
       disks_repository: ${{ inputs.disks_repository }}
       stages: |
         [
           {
-            "name": "windows11iot-ltsc-install",
+            "name": "windows-11iot-ltsc-install",
             "file": "ltsc/steps/install.walk",
             "pull": "",
-            "assets": ["iso-win11iot-ltsc:windows.iso.tar", "iso-virtio-win:virtio-win.iso.tar", "answer-win11iot-ltsc:answer.iso.tar"],
-            "out": "windows11iot-ltsc.qcow2",
-            "publish": "windows11iot-ltsc",
+            "assets": ["iso-windows-11iot-ltsc:windows.iso.tar", "iso-virtio-win:virtio-win.iso.tar", "answer-windows-11iot-ltsc:answer.iso.tar"],
+            "out": "windows-11iot-ltsc.qcow2",
+            "publish": "windows-11iot-ltsc",
             "timeout": 175
           }
         ]

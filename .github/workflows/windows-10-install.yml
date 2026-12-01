@@ -1,15 +1,15 @@
-name: windows10-install
+name: windows-10-install
 
 # WINDOWS 10 22H2: INSTALL ONTO A DISK THIS STAGE MAKES, AND PUBLISH IT.
 #
 # ONE FILE, ONE FAMILY, NO MATRIX. It references three tags by name and publishes one
-# (`windows10`), so it runs alone and cannot be affected by another family's run.
+# (`windows-10`), so it runs alone and cannot be affected by another family's run.
 #
 # WHAT DIFFERS FROM 11/, AND WHY THIS FILE STILL EXISTS AS ITS OWN FILE:
 #
 #	the walk gates the quit dialog on `sure` instead of `quit`   Windows 10's Setup is reported to
 #	                                                             read "...to exit?"; see 10/steps/install.walk
-#	the answer CD is `answer-win10`                              a product key SELECTS an edition, and
+#	the answer CD is `answer-windows-10`                              a product key SELECTS an edition, and
 #	                                                             this medium carries 11 images
 #	NO TPM/Secure Boot bypasses                                  Windows 10 checks neither, so the block
 #	                                                             is absent from the CD rather than empty
@@ -35,7 +35,7 @@ on:
       # a `when:` on an ACTION step was never read - the dispatcher reached `input` before `when`.
       # These walks lean on that shape harder than any others: `answer a quit dialog` is an `input
       # esc` gated on `when [sure]`, and its whole job is to NOT press a key on a screen that is not
-      # asking. MEASURED on windows10-install 45413503395 on v0.0.4: 791 rounds of
+      # asking. MEASURED on windows-10-install 45413503395 on v0.0.4: 791 rounds of
       # `clicked (1035, 620)` and `0.0000 similar`, with ZERO `applies:` or `skipped:` lines in the
       # log - the gate never ran once.
       image_tag:
@@ -43,7 +43,7 @@ on:
         default: "v0.0.4"
 
 concurrency:
-  group: windows10-install
+  group: windows-10-install
   cancel-in-progress: true
 
 permissions:
@@ -59,17 +59,17 @@ jobs:
       image_repository: easydev-org/easyvm
       image_tag: ${{ inputs.image_tag }}
       disk_gb: "25"
-      group: windows10-install
+      group: windows-10-install
       disks_repository: ${{ inputs.disks_repository }}
       stages: |
         [
           {
-            "name": "windows10-install",
+            "name": "windows-10-install",
             "file": "10/steps/install.walk",
             "pull": "",
-            "assets": ["iso-win10:windows.iso.tar", "iso-virtio-win:virtio-win.iso.tar", "answer-win10:answer.iso.tar"],
-            "out": "windows10.qcow2",
-            "publish": "windows10",
+            "assets": ["iso-windows-10:windows.iso.tar", "iso-virtio-win:virtio-win.iso.tar", "answer-windows-10:answer.iso.tar"],
+            "out": "windows-10.qcow2",
+            "publish": "windows-10",
             "timeout": 150
           }
         ]

@@ -26,8 +26,8 @@ on:
         default: "easydev-org/easyvm-windows"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default windows11)
-        default: "windows11"
+          the PUBLISHED disk this stage continues from (default windows-11)
+        default: "windows-11"
 
 concurrency:
   group: windows-ssh
@@ -54,8 +54,8 @@ jobs:
             "name": "windows-ssh",
             "file": "11/steps/ssh.walk",
             "pull": "${{ inputs.from_tag }}",
-            "out": "windows11-ssh.qcow2",
-            "publish": "windows11-ssh",
+            "out": "windows-11-ssh.qcow2",
+            "publish": "windows-11-ssh",
             "timeout": 70
           }
         ]

@@ -1,6 +1,6 @@
-name: windows10-ssh
+name: windows-10-ssh
 
-# THE WINDOWS 10 SSH STAGE: boot `windows10`, install OpenSSH, and prove a remote shell reaches it.
+# THE WINDOWS 10 SSH STAGE: boot `windows-10`, install OpenSSH, and prove a remote shell reaches it.
 #
 # ONE WORKFLOW FILE PER FAMILY, ZERO MATRIX - the same rule the install legs follow. This file names
 # its own disk and publishes its own tag, so a dispatch runs exactly one family and nothing else can
@@ -19,11 +19,11 @@ on:
         default: "easydev-org/easyvm-windows"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default windows10)
-        default: "windows10"
+          the PUBLISHED disk this stage continues from (default windows-10)
+        default: "windows-10"
 
 concurrency:
-  group: windows10-ssh
+  group: windows-10-ssh
   cancel-in-progress: true
 
 permissions:
@@ -39,16 +39,16 @@ jobs:
       image_repository: easydev-org/easyvm
       image_tag: v0.0.4
       disk_gb: "25"
-      group: windows10-ssh
+      group: windows-10-ssh
       disks_repository: ${{ inputs.disks_repository }}
       stages: |
         [
           {
-            "name": "windows10-ssh",
+            "name": "windows-10-ssh",
             "file": "10/steps/ssh.walk",
             "pull": "${{ inputs.from_tag }}",
-            "out": "windows10-ssh.qcow2",
-            "publish": "windows10-ssh",
+            "out": "windows-10-ssh.qcow2",
+            "publish": "windows-10-ssh",
             "timeout": 70
           }
         ]

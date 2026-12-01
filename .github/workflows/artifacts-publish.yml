@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         artifact:
-          - { tag: "iso-windows11", group: "windows", url: "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso", sha: "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32", size: "7736125440" }
+          - { tag: "iso-windows-11", group: "windows", url: "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso", sha: "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32", size: "7736125440" }
           - { tag: "iso-virtio-win", group: "windows", url: "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso", sha: "", size: "0" }
           # THE THREE WINDOWS MEDIA THE ANSWER JOB'S OTHER ROWS READ.
           #
@@ -75,8 +75,8 @@ jobs:
           #
           # and 1795536030 is 2026-11-24T16:00:30Z. `scripts/fetch-windows-iso.py` makes the four
           # requests that page made, every time, so the URL is minted in the job that uses it.
-          - { tag: "iso-win10",         group: "windows", resolve: "win10", sha: "", size: "6140975104" }
-          - { tag: "iso-win11iot-ltsc", group: "windows", url: "https://go.microsoft.com/fwlink/?linkid=2270353&clcid=0x409&culture=en-us&country=us", sha: "", size: "5060020224" }
+          - { tag: "iso-windows-10",         group: "windows", resolve: "windows-10", sha: "", size: "6140975104" }
+          - { tag: "iso-windows-11iot-ltsc", group: "windows", url: "https://go.microsoft.com/fwlink/?linkid=2270353&clcid=0x409&culture=en-us&country=us", sha: "", size: "5060020224" }
     # NO `if:` HERE, AND THAT IS NOT AN OVERSIGHT: A JOB-LEVEL `if:` CANNOT SEE `matrix`.
     #
     # GitHub evaluates a job's `if:` before the matrix is expanded, so `matrix.artifact.tag` is empty
@@ -86,7 +86,7 @@ jobs:
     # SELECTION GOES IN THE MATRIX INSTEAD, which IS evaluated per row. The generator that wrote this
     # file reads the catalogue and the three inputs, so a re-run of one artifact is:
     #
-    #	gh workflow run artifacts-publish.yml -f tag=iso-windows11
+    #	gh workflow run artifacts-publish.yml -f tag=iso-windows-11
     #
     # and the matrix then holds one row. The cost is that the row list is written out at generation
     # time rather than computed at run time - which a catalogue in a heredoc was already doing.
@@ -95,7 +95,7 @@ jobs:
 
       # A ROW THAT WAS NOT ASKED FOR EXITS BEFORE IT DOWNLOADS ANYTHING.
       #
-      # THE COMMENT ABOVE THIS JOB USED TO SAY A RE-RUN OF ONE ARTIFACT WAS `-f which=iso-windows11`
+      # THE COMMENT ABOVE THIS JOB USED TO SAY A RE-RUN OF ONE ARTIFACT WAS `-f which=iso-windows-11`
       # "because the matrix then holds one row". IT DID NOT: the matrix is a literal list written
       # into this file, nothing reads `which` or `group`, and `-f which=iso-freebsd` started
       # SEVENTEEN DOWNLOADS AND FIFTY-ONE GIBABYTES - measured on run 44298764450, cancelled after
@@ -284,7 +284,7 @@ jobs:
   # THE SAME OUTPUT AS THE ENGINE'S BUILDER, VERIFIED: scripts/build-answer.py and the Go code produce
   # a byte-identical tree - 24 files, `diff -r` clean - for the same template and virtio-win ISO.
   #
-  # ONE ROW PER FAMILY, AND THE TAG NAMES THE GUEST. `answer-windows11` is what the 11 walks pull and
+  # ONE ROW PER FAMILY, AND THE TAG NAMES THE GUEST. `answer-windows-11` is what the 11 walks pull and
   # the name that already exists; the other three are new tags, one per medium, because an answer
   # file carries a product key and an image index - two facts that belong to a release.
   answer:
@@ -295,12 +295,12 @@ jobs:
       packages: write
       checks: write
     # A `which:` THAT NAMES AN ANSWER TAG RUNS ONLY THAT ROW, the same contract the ISO rows have.
-    # MEASURED: without this, `-f which=answer-win10` published the whole group - all four answer
+    # MEASURED: without this, `-f which=answer-windows-10` published the whole group - all four answer
     # CDs, each pulling a 5-8 GiB medium - because the guard only knew the empty case.
     # `which` WINS OVER `group`, AND THE GROUP CHECKS HAVE TO SAY SO.
     #
     # MEASURED: this condition was `|| inputs.group == 'all' || ...` and `group` DEFAULTS TO 'all', so
-    # every `-f which=iso-win10` dispatch also ran all the answer jobs - each pulling a 5-8 GiB
+    # every `-f which=iso-windows-10` dispatch also ran all the answer jobs - each pulling a 5-8 GiB
     # medium it was not asked for. A default value that satisfies a guard is a guard that checks
     # nothing, which is the same shape as the selection input that downloaded seventeen artifacts.
     if: >-
@@ -313,9 +313,9 @@ jobs:
         # `family` is a row of build-answer.py's PROFILES, `tag` is the package tag, and `medium` is
         # the ISO row above whose image table is read. The three are one fact seen three ways.
         answer:
-          - { family: "win11",         tag: "answer-windows11",         medium: "iso-windows11" }
-          - { family: "win10",         tag: "answer-win10",             medium: "iso-win10" }
-          - { family: "win11iot-ltsc", tag: "answer-win11iot-ltsc",     medium: "iso-win11iot-ltsc" }
+          - { family: "win11",         tag: "answer-windows-11",         medium: "iso-windows-11" }
+          - { family: "windows-10",         tag: "answer-windows-10",             medium: "iso-windows-10" }
+          - { family: "win11iot-ltsc", tag: "answer-windows-11iot-ltsc",     medium: "iso-windows-11iot-ltsc" }
     steps:
       - uses: actions/checkout@v4
 
@@ -329,7 +329,7 @@ jobs:
           set -eu
           # EMPTY MEANS "EVERY ROW", ANYTHING ELSE MEANS "THE ROW WITH THIS TAG". A `which` that names
           # an ISO is not a request for an answer CD, and the test has to be an equality rather than
-          # a prefix comparison: `[ "${WHICH#answer-}" = "$WHICH" ]` is TRUE for `iso-win10` as well
+          # a prefix comparison: `[ "${WHICH#answer-}" = "$WHICH" ]` is TRUE for `iso-windows-10` as well
           # as for empty, which is how all four answer jobs ran on an ISO-only dispatch.
           if [ -z "${WHICH:-}" ]; then
             echo "wanted=yes" >> "$GITHUB_OUTPUT"
@@ -408,10 +408,10 @@ jobs:
         # WHAT IS PULLED IS A TAR, NOT AN ISO. Every published asset is one archive holding one file -
         # that is the shape `stage.yml` unpacks for every leg - and `pull-artifact.sh` moves the
         # registry's blob and nothing else. MEASURED on run 45218049910: this step wrote the 6.1 GB tar
-        # straight to `windows.iso`, `7z` then listed one member called `iso-win10` (the tag, which is
+        # straight to `windows.iso`, `7z` then listed one member called `iso-windows-10` (the tag, which is
         # what `mirror-one.sh` names the file before packing it), and the build refused with
         #
-        #	windows.iso: no sources/install.wim ... its members are: iso-win10
+        #	windows.iso: no sources/install.wim ... its members are: iso-windows-10
         #
         # So the unpack is here, and it is the same rule `stage.yml` applies: unpack, delete the
         # archive, and rename the one file that came out to the name the rest of the job uses.
@@ -428,7 +428,7 @@ jobs:
           tar -xf medium.tar
           rm -f medium.tar
           # THE ONE FILE THE ARCHIVE ADDED IS THE ISO. Named from the listing rather than assumed,
-          # because the member is whatever the publisher called it before packing - `iso-win10` for
+          # because the member is whatever the publisher called it before packing - `iso-windows-10` for
           # this row - and the job needs one stable name afterwards.
           added=$(ls -1 | grep -vxF -f "$before" | head -2)
           n=$(printf '%s\n' "$added" | grep -c . || true)
@@ -533,7 +533,7 @@ jobs:
         # bare ISO, the engine pulled it into `answer-cd.tar`, `untar` found no member names it could
         # restore, and the stage failed with
         #
-        #	answer-windows11 did not unpack answer.iso: stat .../work/answer.iso: no such file
+        #	answer-windows-11 did not unpack answer.iso: stat .../work/answer.iso: no such file
         #
         # The macOS firmware artifact has the same shape for the same reason - `oci-push` mirrors ONE
         # file, so the file it mirrors is the archive the consumer unpacks.
@@ -546,7 +546,7 @@ jobs:
       - name: push the answer CD under this family's tag
         if: steps.wanted.outputs.wanted == 'yes'
         # THE TAG NAMES THE GUEST, because a product key and an image selector are facts about a
-        # RELEASE. `answer-windows11` is the one the existing 11 walks pull; the three new tags are
+        # RELEASE. `answer-windows-11` is the one the existing 11 walks pull; the three new tags are
         # what the new walks will pull.
         uses: easydev-org/easyactions/oci-push@main
         with:

@@ -31,7 +31,7 @@ on:
       from_tag:
         description: >-
           the PUBLISHED disk to boot
-        default: "windows11"
+        default: "windows-11"
       from_walk:
         description: "which family's smoke walk to run; the three copies are identical"
         type: choice

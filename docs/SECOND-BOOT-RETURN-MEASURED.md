@@ -72,7 +72,7 @@ it presses twice instead of three times.
 
 The two things that would remove it entirely are both out of bounds by the task's own rules:
 
-    editing the ISO        breaks the pinned sha256 (iso-windows11 is a signed Microsoft payload
+    editing the ISO        breaks the pinned sha256 (iso-windows-11 is a signed Microsoft payload
                            with a hard-coded digest in prepare.py) and is a per-version chore
     ejecting the DVD       the daemon has no eject command - MEASURED against
                            internal/protocol/protocol.go, which has acpi/facts/snapshot/stop and no

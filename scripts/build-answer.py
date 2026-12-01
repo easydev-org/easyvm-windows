@@ -88,7 +88,7 @@ PROFILES = {
         # `w11` IS THIS GUEST'S OWN TREE - the one tree that has always worked here.
         "drivers": ["w11", "w10", "2k19"],
     },
-    "win10": {
+    "windows-10": {
         # Windows 10 22H2's consumer medium carries Pro at index 6 as well, and the same generic key
         # selects it. MEASURED against the medium this repository mirrors.
         "key": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
@@ -227,7 +227,7 @@ WINPE_DIR = "$WinPEDriver$"
 #
 # THE DIRECTORY IS CALLED `viogpudo`, NOT `viogpu`, AND THAT EXACT NAME IS WHAT MATTERS. The extractor
 # matches `"<driver>/<release>/amd64"` against the ISO's own listing, so a near-miss SKIPS THE DRIVER IN
-# SILENCE - which is what the first attempt at this did: the published `answer-windows11` still carried
+# SILENCE - which is what the first attempt at this did: the published `answer-windows-11` still carried
 # only Balloon, NetKVM, vioscsi and viostor, and `7z l` of that CD proved it.
 #
 # MEASURED from the pinned virtio-win ISO: the tree is `viogpudo/{w8,w8.1,w10,w11,2k16,2k19,2k22,2k25}
@@ -236,10 +236,10 @@ WINPE_DIR = "$WinPEDriver$"
 DRIVERS = ["viostor", "vioscsi", "NetKVM", "Balloon", "viogpudo"]
 
 # THE RELEASE TREE IS A FACT ABOUT THE GUEST, NOT A UNIVERSAL PREFERENCE, AND THIS LIST USED TO BE ONE
-# ORDER FOR EVERY FAMILY: `w11` first, always. That is why windows11 installed and the other three did
+# ORDER FOR EVERY FAMILY: `w11` first, always. That is why windows-11 installed and the other three did
 # not.
 #
-# MEASURED on run 45329047801 (windows10, frame t=1490). Setup started, then drew
+# MEASURED on run 45329047801 (windows-10, frame t=1490). Setup started, then drew
 #
 #	Windows Setup
 #	Windows Setup could not install one or more boot-critical drivers.

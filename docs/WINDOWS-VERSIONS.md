@@ -4,9 +4,9 @@
 
 | family | architecture | ISO | walk directory | install workflow | published tag |
 |---|---|---|---|---|---|
-| `win11` | x64 | `Win11_25H2_English_x64_v2.iso` | `11/` | `windows11-install.yml` | `windows11` |
-| `win10` | x64 | `Win10_22H2_English_x64v1.iso` | `10/` | `windows10-install.yml` | `windows10` |
-| `win11iot-ltsc` | x64 | `CLIENT_IOT_LTSC_EVAL_x64` | `ltsc/` | `windows11iot-ltsc-install.yml` | `windows11iot-ltsc` |
+| `win11` | x64 | `Win11_25H2_English_x64_v2.iso` | `11/` | `windows-11-install.yml` | `windows-11` |
+| `win10` | x64 | `Win10_22H2_English_x64v1.iso` | `10/` | `windows-10-install.yml` | `windows-10` |
+| `win11iot-ltsc` | x64 | `CLIENT_IOT_LTSC_EVAL_x64` | `ltsc/` | `windows-11iot-ltsc-install.yml` | `windows-11iot-ltsc` |
 
 **EVERY INSTALL IS ITS OWN WORKFLOW FILE, AND NONE OF THEM HAS A MATRIX.** A dispatch runs one family;
 there is no `strategy:` anywhere in the four files and no `needs:` between them. The reason is that a
@@ -74,7 +74,7 @@ schema wants at least one command.
 | Setup window gate | `Windows Setup` | `Windows Setup` | `Windows Setup` |
 | quit-dialog gate | `quit` | **`sure`** | `quit` |
 | reference desktop | 11's | **its own** | its own |
-| answer CD | `answer-windows11` | `answer-win10` | `answer-win11iot-ltsc` |
+| answer CD | `answer-windows-11` | `answer-windows-10` | `answer-windows-11iot-ltsc` |
 | disk | 25 GiB | 25 GiB | 25 GiB |
 
 **The quit-dialog gate for Windows 10 is `sure`, not `quit`, and that is deliberately loose.** Windows

@@ -3,10 +3,10 @@
 
 = WHAT THIS REPLACES, AND WHY IT IS THE SAME PROBLEM UBUNTU HAD ========================
 
-    `iso-win11iot-ltsc`, `answer-win11iot-ltsc` and `iso-virtio-win` in the ghcr package are each a `.tar`
+    `iso-windows-11iot-ltsc`, `answer-windows-11iot-ltsc` and `iso-virtio-win` in the ghcr package are each a `.tar`
     holding a file - MEASURED in the existing workflow:
 
-        "assets": ["iso-win11iot-ltsc:windows.iso.tar", ...]
+        "assets": ["iso-windows-11iot-ltsc:windows.iso.tar", ...]
         tar -xf virtio-win.tar; mv "$added" virtio-win.iso
 
     The `.tar` in that first line is the wrapper, and the `tar -xf` in the second is what every
@@ -23,10 +23,10 @@
     FILE to the SAME tag. Once it has run, `tarfile.is_tarfile` answers False and the next run does
     nothing but push the bytes it already has - the state the Linux legs are in.
 
-    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-win11iot-ltsc` carries a
+    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-windows-11iot-ltsc` carries a
     sha256 in `artifacts-publish.yml`; `iso-virtio-win` is a rolling driver medium whose catalogue
     row has `sha: ""` and `size: "0"` on purpose (see that file), so it is checked only for being a
-    single file that is not itself an archive. `answer-win11iot-ltsc` is BUILT from the medium, so its
+    single file that is not itself an archive. `answer-windows-11iot-ltsc` is BUILT from the medium, so its
     content is whatever `scripts/build-answer.py` made and there is no vendor pin to compare to.
 
 = PREPARE TALKS TO THE PACKAGE AND NOTHING ELSE DOES ==================================
@@ -55,8 +55,8 @@ from easyvm.progress import human_bytes, step as log_step
 MEDIA = (
     # THE LTSC MEDIUM HAS NO SHA PIN IN THE CATALOGUE - see the note above; only its size is
     # checked, and that it is one file rather than an archive of several.
-    ("windows.iso", "iso-win11iot-ltsc", "", 0),
-    ("answer.iso", "answer-win11iot-ltsc", "", 0),
+    ("windows.iso", "iso-windows-11iot-ltsc", "", 0),
+    ("answer.iso", "answer-windows-11iot-ltsc", "", 0),
     ("virtio-win.iso", "iso-virtio-win", "", 0),
 )
 
@@ -133,7 +133,7 @@ async def prepare(work: pathlib.Path) -> None:
     #
     # MEASURED on runs 46582467551 and 46582487976: the default 120 s read timeout fired as
     #     RuntimeError: <urlopen error The write operation timed out>
-    # while pulling `iso-windows11` (7,378 MiB). The socket timeout is per read, but a registry that
+    # while pulling `iso-windows-11` (7,378 MiB). The socket timeout is per read, but a registry that
     # throttles a large layer can pause for longer than two minutes; 600 s is the value that matters
     # here and it changes nothing about what is downloaded or verified afterwards.
     registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""), timeout=600.0)
@@ -150,7 +150,7 @@ async def prepare(work: pathlib.Path) -> None:
         log_step("  %s" % human_bytes(got_size))
         if size and got_size != size:
             # THE CATALOGUE'S SIZE IS A CROSS-CHECK, AND IT IS THE ONE THAT CATCHES A TRUNCATED
-            # PULL. MEASURED from the manifests: iso-windows11 is 7,736,125,440 bytes as one layer,
+            # PULL. MEASURED from the manifests: iso-windows-11 is 7,736,125,440 bytes as one layer,
             # which is exactly the catalogue's `size`. A mismatch means the blob is not that file.
             dest.unlink(missing_ok=True)
             raise SystemExit("%s is %d bytes, the catalogue says %d"

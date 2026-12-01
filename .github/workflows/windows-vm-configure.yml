@@ -26,8 +26,8 @@ on:
         default: "easydev-org/easyvm-windows"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default windows11-ssh)
-        default: "windows11-ssh"
+          the PUBLISHED disk this stage continues from (default windows-11-ssh)
+        default: "windows-11-ssh"
 
 concurrency:
   group: windows-vm-configure
@@ -55,8 +55,8 @@ jobs:
             "file": "11/steps/vm-configure.walk",
             "pull": "${{ inputs.from_tag }}",
             "assets": ["virtio-agent:virtio-agent.tar"],
-            "out": "windows11-vm-configure.qcow2",
-            "publish": "windows11-vm-configure",
+            "out": "windows-11-vm-configure.qcow2",
+            "publish": "windows-11-vm-configure",
             "timeout": 60
           }
         ]

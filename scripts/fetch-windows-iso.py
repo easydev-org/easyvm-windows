@@ -13,7 +13,7 @@ itself makes. Nothing here is a mirror or a third-party source.
 
 TWO MECHANISMS, BECAUSE MICROSOFT HAS TWO:
 
-  the download connector   what `software-download/windows10ISO` and `windows11` call. Four requests:
+  the download connector   what `software-download/windows10ISO` and `windows-11` call. Four requests:
                            a session, an anti-bot token, a SKU for one language, then the URL.
 
   the Evaluation Center    what the LTSC and Server ISOs are published through. One page listing
@@ -61,7 +61,7 @@ ORG_ID = "y6jn8c31"
 INSTANCE = "560dc9f3-1aa5-4a2f-b63c-9e18f8d0e175"
 
 CONNECTOR = {
-    "win10": {"edition": "2618", "page": "windows10ISO"},
+    "windows-10": {"edition": "2618", "page": "windows10ISO"},
     "win11": {"edition": "3321", "page": "windows11"},
 }
 

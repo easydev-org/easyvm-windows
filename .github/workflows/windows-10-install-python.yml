@@ -1,8 +1,8 @@
-name: windows11-install-python
+name: windows-10-install-python
 
-# WINDOWS 11 INSTALL AS A PYTHON WALKTHROUGH, the same shape as the twelve Linux legs.
+# WINDOWS 10 INSTALL AS A PYTHON WALKTHROUGH, the same shape as the twelve Linux legs.
 #
-# WHY A SECOND WORKFLOW RATHER THAN EDITING windows11-install.yml: the two run the SAME guest from
+# WHY A SECOND WORKFLOW RATHER THAN EDITING windows-11-install.yml: the two run the SAME guest from
 # DIFFERENT code for a while, so the walk keeps proving what it proved while the Python leg is
 # brought up beside it. When the Python leg has three consecutive passes it becomes the only one,
 # and this comment is the record of why both existed.
@@ -34,7 +34,7 @@ on:
         default: "v0.0.5-raw"
 
 concurrency:
-  group: windows11-install-python
+  group: windows-10-install-python
   cancel-in-progress: true
 
 permissions:
@@ -60,7 +60,7 @@ jobs:
         uses: easydev-org/easyactions/log-stream@main
         with:
           token: ${{ github.token }}
-          name: windows11-prepare
+          name: windows-10-prepare
           interval: "10"
           max_bytes: "60000"
           command: |
@@ -68,7 +68,7 @@ jobs:
             export GITHUB_TOKEN="${{ github.token }}"
             export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
             cd "$GITHUB_WORKSPACE"
-            PYTHONUNBUFFERED=1 python3 11/steps/prepare.py --work "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 10/steps/prepare.py --work "$GITHUB_WORKSPACE"
 
   install:
     needs: prepare
@@ -79,7 +79,7 @@ jobs:
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
       client_image_tag: ${{ inputs.client_image_tag }}
-      group: windows11-install-python
+      group: windows-10-install-python
       disks_repository: ${{ inputs.disks_repository }}
       # THE DISK THE LEG MAKES ITSELF. `create_disk` truncates 25 GiB of sparse raw; the number
       # here is the PUBLISH floor for this family, which is what the publish step checks.
@@ -89,16 +89,16 @@ jobs:
       stages: |
         [
           {
-            "name": "windows11-install",
-            "script": "11/steps/install.py",
+            "name": "windows-10-install",
+            "script": "10/steps/install.py",
             "assets": {
-              "windows.iso": "iso-windows11",
-              "answer.iso": "answer-windows11",
+              "windows.iso": "iso-windows-10",
+              "answer.iso": "answer-windows-10",
               "virtio-win.iso": "iso-virtio-win"
             },
             "pull": "",
-            "out": "windows11.raw",
-            "publish": "windows11",
+            "out": "windows-10.raw",
+            "publish": "windows-10",
             "seed": "",
             "timeout": 175
           }

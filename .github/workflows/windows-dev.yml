@@ -26,8 +26,8 @@ on:
         default: "easydev-org/easyvm-windows"
       from_tag:
         description: >-
-          the PUBLISHED disk this stage continues from (default windows11-vm-configure)
-        default: "windows11-vm-configure"
+          the PUBLISHED disk this stage continues from (default windows-11-vm-configure)
+        default: "windows-11-vm-configure"
 
 concurrency:
   group: windows-dev
@@ -54,8 +54,8 @@ jobs:
             "name": "windows-dev",
             "file": "11/steps/dev.walk",
             "pull": "${{ inputs.from_tag }}",
-            "out": "windows11-dev.qcow2",
-            "publish": "windows11-dev",
+            "out": "windows-11-dev.qcow2",
+            "publish": "windows-11-dev",
             "timeout": 150
           }
         ]

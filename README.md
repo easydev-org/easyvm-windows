@@ -25,16 +25,16 @@ scripts/build-answer.sh <family> <iso> <virtio.iso> <out.iso>   # the two joined
 own tag, so a dispatch runs exactly one install and nothing else can affect it:
 
 ```sh
-gh workflow run windows11-install.yml
-gh workflow run windows10-install.yml
-gh workflow run windows11iot-ltsc-install.yml
+gh workflow run windows-11-install.yml
+gh workflow run windows-10-install.yml
+gh workflow run windows-11iot-ltsc-install.yml
 ```
 
 | file | walk | publishes |
 |---|---|---|
-| `windows11-install.yml` | `11/` | `windows11` |
-| `windows10-install.yml` | `10/` | `windows10` |
-| `windows11iot-ltsc-install.yml` | `ltsc/` | `windows11iot-ltsc` |
+| `windows-11-install.yml` | `11/` | `windows-11` |
+| `windows-10-install.yml` | `10/` | `windows-10` |
+| `windows-11iot-ltsc-install.yml` | `ltsc/` | `windows-11iot-ltsc` |
 
 ## Every stage that boots a disk starts the SAME machine the installer did
 
@@ -43,7 +43,7 @@ qemu's defaults - `qemu64`, one core - and Windows 11 24H2 will not run on them.
 it finds its own boot manager, decides the installation is damaged, and enters
 `Preparing Automatic Repair`, which reads exactly like a broken disk.
 
-MEASURED, one published `windows11` disk, two stages:
+MEASURED, one published `windows-11` disk, two stages:
 
 | stage | cpu / cores | the desktop check read |
 |---|---|---|
@@ -91,8 +91,8 @@ answer file omits the block rather than writing registry values nothing reads.
 A stage pulls its installer image from this repository's ghcr package, never from the publisher:
 
 ```sh
-gh workflow run artifacts-publish.yml -f which=iso-win10
-gh workflow run artifacts-publish.yml -f which=answer-win10
+gh workflow run artifacts-publish.yml -f which=iso-windows-10
+gh workflow run artifacts-publish.yml -f which=answer-windows-10
 ```
 
 Windows 10 is the exception that proves the rule: its URL is a **signed link that expires in a day**, so

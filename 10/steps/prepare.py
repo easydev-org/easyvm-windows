@@ -3,10 +3,10 @@
 
 = WHAT THIS REPLACES, AND WHY IT IS THE SAME PROBLEM UBUNTU HAD ========================
 
-    `iso-win10`, `answer-win10` and `iso-virtio-win` in the ghcr package are each a `.tar`
+    `iso-windows-10`, `answer-windows-10` and `iso-virtio-win` in the ghcr package are each a `.tar`
     holding a file - MEASURED in the existing workflow:
 
-        "assets": ["iso-win10:windows.iso.tar", ...]
+        "assets": ["iso-windows-10:windows.iso.tar", ...]
         tar -xf virtio-win.tar; mv "$added" virtio-win.iso
 
     The `.tar` in that first line is the wrapper, and the `tar -xf` in the second is what every
@@ -23,10 +23,10 @@
     FILE to the SAME tag. Once it has run, `tarfile.is_tarfile` answers False and the next run does
     nothing but push the bytes it already has - the state the Linux legs are in.
 
-    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-win10` carries a
+    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-windows-10` carries a
     sha256 in `artifacts-publish.yml`; `iso-virtio-win` is a rolling driver medium whose catalogue
     row has `sha: ""` and `size: "0"` on purpose (see that file), so it is checked only for being a
-    single file that is not itself an archive. `answer-win10` is BUILT from the medium, so its
+    single file that is not itself an archive. `answer-windows-10` is BUILT from the medium, so its
     content is whatever `scripts/build-answer.py` made and there is no vendor pin to compare to.
 
 = PREPARE TALKS TO THE PACKAGE AND NOTHING ELSE DOES ==================================
@@ -54,11 +54,11 @@ from easyvm.progress import human_bytes, step as log_step
 # have ("" means "no vendor pin exists; see the note above"), and the size in bytes (0 = unknown).
 MEDIA = (
     # THIS FAMILY'S MEDIUM HAS NO PIN IN THE CATALOGUE: its row is
-    #   { tag: "iso-win10", group: "windows", resolve: "win10", sha: "", size: "6140975104" }
+    #   { tag: "iso-windows-10", group: "windows", resolve: "windows-10", sha: "", size: "6140975104" }
     # - the tag is chosen by `resolve` at publish time and no sha256 is recorded, so the only
     # check here is the size and that it is one file rather than an archive of several.
-    ("windows.iso", "iso-win10", "", 6140975104),
-    ("answer.iso", "answer-win10", "", 0),
+    ("windows.iso", "iso-windows-10", "", 6140975104),
+    ("answer.iso", "answer-windows-10", "", 0),
     ("virtio-win.iso", "iso-virtio-win", "", 0),
 )
 
@@ -135,7 +135,7 @@ async def prepare(work: pathlib.Path) -> None:
     #
     # MEASURED on runs 46582467551 and 46582487976: the default 120 s read timeout fired as
     #     RuntimeError: <urlopen error The write operation timed out>
-    # while pulling `iso-windows11` (7,378 MiB). The socket timeout is per read, but a registry that
+    # while pulling `iso-windows-11` (7,378 MiB). The socket timeout is per read, but a registry that
     # throttles a large layer can pause for longer than two minutes; 600 s is the value that matters
     # here and it changes nothing about what is downloaded or verified afterwards.
     registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""), timeout=600.0)
