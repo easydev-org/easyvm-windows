@@ -288,6 +288,17 @@ jobs:
   # the name that already exists; the other three are new tags, one per medium, because an answer
   # file carries a product key and an image index - two facts that belong to a release.
   answer:
+    # = AN ANSWER CD IS BUILT FROM A MEDIUM, SO IT WAITS FOR THE MEDIUM ==================
+    #
+    # MEASURED on run 46646371678: every job in this workflow started at 12:27:53-54, and the three
+    # `answer` rows failed with
+    #
+    #     ::error::the manifest for iso-virtio-win has no digest or size
+    #
+    # because they read a manifest in the same instant the `publish` row was writing it. The rows are
+    # not independent: an answer CD is built FROM an ISO, and `build-answer.py` reads that ISO's image
+    # table. `needs:` is what says so, and it costs nothing when the media already exist.
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
