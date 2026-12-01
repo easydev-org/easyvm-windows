@@ -84,7 +84,28 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 # THE SETUP WINDOW ABOVE ITS PERCENTAGE. MEASURED: the two Setup passes are identical over this
 # rectangle (0.0000) and differ only below it, where the percentage lives.
-SETUP_RECT = (520, 180, 1390, 420)
+# = THE TOP BAND, NOT THE SETUP WINDOW ==============================================
+#
+# MEASURED on run 46651510204 (windows-10, cancelled after 51 minutes at `waiting for 'setup'
+# (0.5370 differs)`), by comparing the frame the runner saved against the reference:
+#
+#     reference window   (524,176)-(1386,839)   862x663   `Installing Windows 88%`
+#     live window        (639,255)-(1274,720)   635x465   `Installing Windows  0%`
+#
+# THE SETUP WINDOW IS NOT IN THE SAME PLACE - OR THE SAME SIZE - ON EVERY FRAME. `(520,180)-(1390,420)`
+# was measured from ONE frame's window, so every other frame of the SAME PAGE scored 0.5370 for no
+# reason but geometry.
+#
+# What IS constant is the page's own background: Windows Setup draws a deep purple field
+# (rgb 23,0,80) over the whole screen and puts its window on top of it. A band across the top is
+# therefore purple for every Setup frame, and the Windows 10 desktop's blue wallpaper (rgb 0,178,250)
+# is nothing like it. MEASURED on the same frames:
+#
+#     the band (0,20)-(1920,100)   two Setup frames   0.0001
+#                                  Setup vs desktop   0.9994
+#
+# Four orders of magnitude apart, and it does not care where the window is.
+SETUP_RECT = (0, 20, 1920, 100)
 
 # THE DESKTOP, ABOVE ITS TASKBAR - the pinned icons and the clock differ between runs.
 # = THE TOP OF THE WALLPAPER, NOT THE WHOLE SCREEN =================================
