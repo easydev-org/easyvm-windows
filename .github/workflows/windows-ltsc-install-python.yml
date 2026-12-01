@@ -28,10 +28,10 @@ on:
         default: "easydev-org/easyvm-windows"
       daemon_image_tag:
         description: "the easyvm daemon image"
-        default: "v0.0.4"
+        default: "v0.0.5-rc"
       client_image_tag:
         description: "the easyvm-client image (carries easyvm-run-async and pytesseract)"
-        default: "v0.0.4"
+        default: "v0.0.5-raw"
 
 concurrency:
   group: windows-ltsc-install-python
