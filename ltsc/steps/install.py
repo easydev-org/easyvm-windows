@@ -1,36 +1,25 @@
 #!/usr/bin/env python3
 """windows 11 IoT Enterprise LTSC — the install as a LIST OF PAGES, each waited for exactly once.
 
-    = THE DISK IS FIRST AND THE DVD SECOND, WHICH IS WHAT REMOVES `Press any key` ======
+    = THE DVD IS FIRST, AND MY "DISK FIRST" MEASUREMENT WAS WRONG FOR THIS FIRMWARE =====
 
-    MEASURED on the walk's own history and on this machine, and it is the whole point of the order
-    below:
+    I changed this to disk=0/DVD=1 on the strength of a qemu-10.2 test with a NetBSD EFI ISO: an
+    empty disk at bootindex=0 and a bootable ISO at 1 did start the ISO with no key. MEASURED HERE,
+    on the guest that actually runs these legs (run 46621166655, ltsc, a 2404-frame recording), the
+    OVMF in the image does NOT fall through silently - it STOPS on
 
-    1  `Press any key to boot from CD or DVD` IS NOT THE FIRMWARE'S LINE. `strings` over the very
-       OVMF_CODE_4M.fd these legs boot says `Time out` and `Press any key to enter the Boot Manager
-       Menu` and NOT this sentence - it comes from MICROSOFT'S OWN `bootfix.bin` on the ISO. So no
-       firmware setting, and no `-boot once=`, can suppress it: MEASURED on qemu 10.2 with a
-       NetBSD EFI ISO, `-boot once=d` changed nothing at all (`BdsDxe` printed the same lines with
-       and without it).
+        Please select boot device:
+        UEFI Misc Device                              <- the empty disk, highlighted
+        UEFI QEMU DVD-ROM QM00011
+        ...
+        ENTER to select boot device / ESC to exit
 
-    2  OVMF TRIES THE BOOT DEVICES IN bootindex ORDER AND FALLS THROUGH WHEN ONE IS NOT BOOTABLE.
-       MEASURED on the same qemu: an EMPTY sparse disk at bootindex=0 and a bootable ISO at
-       bootindex=1 produce
+    and stays there for the whole forty-minute budget. The two firmwares are not the same build: the
+    one in `/usr/share/OVMF` restarts the search; the one in the runner image raises its menu.
 
-           BdsDxe: failed to load Boot0003 "UEFI Misc Device" ... Not Found
-           BdsDxe: loading  Boot0002 "UEFI QEMU DVD-ROM QM00011 "
-           BdsDxe: starting Boot0002 ...
-           NetBSD/x86 EFI Boot (x64)
-
-       - the empty disk is passed over and the DVD is started, with NO KEY PRESSED.
-
-    SO: DISK AT 0, DVD AT 1. The first boot finds an empty disk, falls through to the installer, and
-    Windows writes its own EFI loader while installing. Every later boot finds a bootable disk at
-    bootindex=0 and NEVER REACHES THE DVD - so `bootfix.bin` never runs and never asks. The old
-    order (DVD at 0, disk at 1) is what made Setup ask again after its own reboot.
-
-    `answer_the_firmware` STAYS, as the belt to this braces: it is what answers the FIRST prompt,
-    and it costs nothing once the cycle stops repeating.
+    SO THE ORDER GOES BACK TO DVD=0, DISK=1 - the order that passed ltsc in 872 s - and the menu is
+    answered if it ever appears anyway. `answer_the_firmware` handles it: one DOWN then ENTER picks
+    the DVD row.
 
 = THE SAME SHAPE AS THE LINUX LEGS =====================================================
 
@@ -157,11 +146,11 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
-        "-device", "ide-cd,drive=media0,bootindex=1",
+        "-device", "ide-cd,drive=media0,bootindex=0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media1" % answer,
         "-device", "usb-storage,bus=xhci.0,drive=media1,bootindex=2",
         "-drive", "file=%s,if=none,format=raw,id=target" % disk,
-        "-device", "virtio-blk-pci,drive=target,bootindex=0",
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media2" % virtio,
         "-device", "usb-storage,bus=xhci.0,drive=media2,bootindex=3",
         "-audiodev", "none,id=snd0",
@@ -312,6 +301,59 @@ def any_key_showing(frame) -> bool:
 
 
 
+def boot_menu_showing(frame) -> bool:
+    """True on the firmware's `Please select boot device:` menu.
+
+    = MEASURED ON RUN 46621166655'S OWN 2404-FRAME RECORDING ===========================
+
+    With the disk at `bootindex=0` and the DVD at 1, this firmware does NOT fall through the empty
+    disk - it stops on
+
+        Please select boot device:
+        UEFI Misc Device                      <- the empty disk, highlighted
+        UEFI QEMU DVD-ROM QM00011
+        ...
+        ENTER to select boot device / ESC to exit
+
+    for the whole 2400 s budget. The frame measures, at 1920x1080:
+
+        mean 2.99    ink y 378..701    h 323    w 433    blue-on-black, framed
+
+    That is a DIFFERENT SHAPE from the `Press any key` prompt (h<=60, w>=200, one band) and from the
+    TianoCore logo (h 57, w 192 - square). The menu is TALL AND WIDE: h >= 250 and w >= 250.
+
+    The blue is why this cannot be a brightness test alone - mean 2.99 is inside every band wide
+    enough to hold the installer's own 0.6..0.8.
+
+    It is answered by ONE DOWN then ENTER: the list's first row is the unbootable disk and the row
+    below it is the DVD, which is what `answer_the_firmware` sends.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    lit = float((a > 90).mean())
+    if not (0.0 < lit <= 0.05):
+        return False                  # a real page draws far more; a blank screen draws nothing
+    ys, xs = np.where(a > 90)
+    if len(ys) < 2000:
+        return False
+    h = int(ys.max()) - int(ys.min())
+    w = int(xs.max()) - int(xs.min())
+    # = THE MENU IS TALL BUT NOT AS TALL AS `Installing`, AND ITS INK STOPS HIGHER ======
+    #
+    # MEASURED on the real frames:
+    #
+    #     the boot-device menu    ink y 378..701   h 323   w 433   lit 0.0076
+    #     `Installing N%` (w11)   ink y 504..939   h 435   w 430   lit 0.0028
+    #     `Installing N%` (ltsc)  ink y 468..936   h 435   w 372   lit 0.0026
+    #
+    # Both are dark framed boxes of similar width, so height alone is not enough - but the menu's
+    # last ink is ABOVE y=760 and the installer's reaches y≈939. Combining the two is what keeps
+    # this from answering a Return into a running install.
+    return 250 <= h <= 380 and 250 <= w <= 1800 and int(ys.max()) < 760
+
+
 async def answer_the_firmware(step, vm) -> None:
     """PRESS RETURN WHEN THE FIRMWARE ASKS - AT MOST `ANSWER_MAX_RETURNS` TIMES.
 
@@ -344,6 +386,21 @@ async def answer_the_firmware(step, vm) -> None:
                 pressed += 1
                 step.note("the firmware is asking for a key - pressed Return %d of at most %d"
                           % (pressed, ANSWER_MAX_RETURNS))
+                await vm.key("ret")
+                last = fingerprint
+        elif await asyncio.to_thread(boot_menu_showing, frame):
+            # = THE BOOT-DEVICE MENU IS ANSWERED BY MOVING THE SELECTION, NOT BY ENTER ==========
+            #
+            # MEASURED on run 46621166655: the menu's FIRST row is the unbootable disk
+            # (`UEFI Misc Device`) and the DVD (`UEFI QEMU DVD-ROM QM00011`) is the row BELOW it.
+            # A bare Enter would take the disk and fail again; DOWN then ENTER takes the DVD.
+            fingerprint = (frame.width, frame.height, len(frame.png), "menu")
+            if fingerprint != last:
+                pressed += 1
+                step.note("the boot-device menu is up - DOWN then ENTER to pick the DVD (%d of %d)"
+                          % (pressed, ANSWER_MAX_RETURNS))
+                await vm.key("down")
+                await asyncio.sleep(1 * SETTLE_SCALE)
                 await vm.key("ret")
                 last = fingerprint
         else:
