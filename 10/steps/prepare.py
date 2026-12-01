@@ -74,13 +74,40 @@ def _sha256(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+# = `tarfile.is_tarfile()` ANSWERS TRUE FOR AN ISO, SO THE ISO TEST COMES FIRST ==========
+#
+# MEASURED on the real `iso-virtio-win` blob (877,373,440 bytes): `tarfile.is_tarfile()` says TRUE,
+# and opening it with `tarfile` yields ZERO members - so a "is it a tar?" test alone sends a perfectly
+# good ISO down the unpack path and fails with
+#
+#     virtio-win.iso.tag holds 0 files, not one - refusing to guess
+#
+# (run 46581290245). The bytes at offset 32769 are `CD001`, which is the ISO9660 volume descriptor,
+# and that is the fact worth testing: A FILE THAT IS ALREADY AN ISO IS NOT WRAPPED AT ALL.
+ISO_MAGIC_OFFSET = 32769
+
+
+def _is_iso(path: pathlib.Path) -> bool:
+    """True when the file carries an ISO9660 volume descriptor."""
+    try:
+        with path.open("rb") as f:
+            f.seek(ISO_MAGIC_OFFSET)
+            return f.read(5) == b"CD001"
+    except OSError:
+        return False
+
+
 def unpack_if_wrapped(raw: pathlib.Path, dest: pathlib.Path) -> None:
     """Write `dest` from `raw`, unpacking it when `raw` is a tar holding exactly one file.
 
-    A ONE-MEMBER TAR IS THE OLD SHAPE and this is the migration; a plain file is the new one and is
-    moved as it is. Anything else - a tar of two files, or a file too small to be an ISO - is
-    REFUSED rather than guessed at, because the alternative is a guest that boots the wrong bytes.
+    A ONE-MEMBER TAR IS THE OLD SHAPE and this is the migration; a plain file - OR AN ISO, which is
+    what several of these tags already are - is moved as it is. Anything else (a tar of two files)
+    is REFUSED rather than guessed at, because the alternative is a guest that boots wrong bytes.
     """
+    if _is_iso(raw):
+        raw.replace(dest)
+        log_step("  %s was already an ISO" % dest.name)
+        return
     if not tarfile.is_tarfile(raw):
         raw.replace(dest)
         log_step("  %s was already a FILE" % dest.name)
