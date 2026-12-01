@@ -98,7 +98,12 @@ PRESS_ANY_KEY_STRIP = (300, 38, 940, 78)
 # `Installing N%` IS RECOGNISED BY ITS BRIGHTNESS, not its pixels: the percentage changes every
 # second. MEASURED across the page: mean 0.6..0.8, and the OOBE that follows is 15..19 - a whole
 # order of magnitude apart. The band below is the middle of that gap.
-INSTALLING_MEAN_MAX = 4.0
+# THE BAND, NOT A CEILING. MEASURED across windows 11's own recording: the progress page is
+# mean 0.6..0.8, the firmware's boot-device menu is 3.0..4.6, and a blanked screen is 0.0. A
+# `<= 4.0` test therefore passed ON THE BOOT MENU (MEASURED on run 46584720856: step 2 finished in
+# ZERO seconds) and the leg then waited for `login` on a screen that was never the installer.
+INSTALLING_MEAN_MIN = 0.3
+INSTALLING_MEAN_MAX = 2.0
 
 # THE OOBE'S STAGES, AS WORDS. MEASURED with pytesseract at t=1180, 1250, 1300.
 OOBE_STAGES = (
@@ -295,11 +300,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     await step.sleep(3)
                     continue
                 b = await asyncio.to_thread(mean_brightness, frame)
-                if b <= INSTALLING_MEAN_MAX:
+                if INSTALLING_MEAN_MIN <= b <= INSTALLING_MEAN_MAX:
                     step.note("the install's progress page is up (mean %.2f)" % b)
                     break
-                step.note("not the progress page yet (mean %.2f > %.1f)"
-                          % (b, INSTALLING_MEAN_MAX))
+                step.note("not the progress page yet (mean %.2f, the band is %.1f..%.1f)"
+                          % (b, INSTALLING_MEAN_MIN, INSTALLING_MEAN_MAX))
                 await step.sleep(10)
 
         # = 3 - THE PAGE SEQUENCE, ONE WAIT EACH. Every page below is a picture over its own
@@ -307,8 +312,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         pages = ("login", "desktop")
         for n, page in enumerate(pages, 3):
             log_step("%d - %s" % (n, page))
-            async with budget(DESKTOP_BUDGET if page == "desktop" else PAGE_BUDGET,
-                              "the %s page" % page) as step:
+            # THE OOBE IS NOT A PAGE ARRIVING IN 90 s. MEASURED on windows 11's recording: the
+            # `Installing N%` page holds for 450 s and the OOBE's three stages come after it, so the
+            # wait for the account tile is given OOBE_BUDGET - the same number the windows 11 file
+            # uses for it - while the desktop keeps its own.
+            page_budget = {"login": OOBE_BUDGET, "desktop": DESKTOP_BUDGET}.get(page, PAGE_BUDGET)
+            async with budget(page_budget, "the %s page" % page) as step:
                 await walk.wait_for_page(step, vm, page,
                                          lambda f, p=page: diff_from(f, p), work)
             if page == "desktop":
