@@ -164,37 +164,69 @@ def mean_brightness(frame) -> float:
 
 
 def any_key_showing(frame) -> bool:
-    """True while the firmware is asking for a key - BY ITS WORDS, ON AN OTHERWISE BLACK FRAME.
+    """True while a firmware screen is up - the two shapes it takes on these guests.
 
-    = THE STRIP WAS RIGHT FOR ONE GUEST AND WRONG FOR ANOTHER ==========================
+    = THERE ARE TWO FIRMWARE SCREENS AND BOTH NEED A KEY ===============================
 
-    windows 11's firmware draws `Press any key to boot from CD or DVD.` at x 314..920, y 45..71.
-    MEASURED on windows 10 run 46583312505: its firmware draws the warning at x 0..420, y 125..158 -
-    the SAME sentence, a different row - so the strip test read False for ninety seconds and the
-    leg timed out while console.log showed
+        1.  `Press any key to boot from CD or DVD.`   one line of text on a black frame
+        2.  `Please select boot device:`              a framed menu, its DVD row highlighted,
+                                                      `ENTER to select boot device` beneath
 
-        Press any key to boot from CD or DVD......
-        BdsDxe: failed to start Boot0002 "UEFI QEMU DVD-ROM" ... : Time out
-        BdsDxe: No bootable option or device was found.
+    AND THE SECOND ONE IS THE TRAP: MEASURED on run 46584124135, windows 11 reached that menu, the
+    row it highlights is `UEFI QEMU DVD-ROM QM00011` - the DVD - and nothing was pressed, so the leg
+    waited ninety seconds for `login` at 0.4485 while the disk was one ENTER away.
 
-    THE FRAME'S OWN WORDS ARE THE PRECISE TEST AND THEY COST NOTHING HERE: the frame is checked to
-    be black first (a real prompt is the only thing drawn), and OCR on a black frame with one line
-    of text is fast. The black check also rejects the desktop and the sysprep window, which the
-    strip test had to be taught to exclude.
+    = WHY THIS IS GEOMETRY AND NOT COLOUR OR WORDS ====================================
+
+    COLOUR IS NOT AVAILABLE: the daemon's screenshot is greyscale - MEASURED on the boot-menu frame,
+    every lit pixel is (255,255,255) - so a "blue box" test cannot work at all.
+
+    WORDS ARE NOT RELIABLE: OCR on that same frame reads `iefi qemu dud-rom qno0611`, because the
+    reverse-video menu defeats a bare tesseract.
+
+    WHAT IS LEFT IS SHAPE, AND IT IS UNAMBIGUOUS. Both firmware screens are a SMALL drawn area on a
+    large flat field, and the boot menu's is a FRAMED BOX: MEASURED on the frame, the lit pixels
+    occupy x 739..1172, y 378..701 - a 433x323 rectangle - against a frame whose mean is 3.0.
+    MEASURED for comparison: windows desktop lit 0.81, Windows Setup lit 0.52, the sysprep window
+    lit 0.021 (and its lit area is a ribbon across the top, not a centred box).
     """
     import io
     import numpy as np
     from PIL import Image
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    # a real prompt is drawn on a frame that is otherwise black
-    if float(a.mean()) > 6.0 or float((a > 90).mean()) > 0.02:
-        return False
+    lit = float((a > 90).mean())
+    if lit > 0.05:
+        return False                      # a real page draws far more than this
     try:
         text = frame.read_text().lower()
     except Exception:  # noqa: BLE001 - OCR is a helper here, never the verdict on its own
+        text = ""
+    if ("press" in text and "key" in text) or "boot from cd" in text or "boot manager menu" in text:
+        return True
+    if "select boot device" in text or ("enter" in text and "select" in text):
+        return True
+    # THE FRAMED MENU, AND THE ONE THING THAT SEPARATES IT FROM SYSPREP'S WINDOW.
+    #
+    # MEASURED on both frames, and the difference is in the FIRST THIRTY ROWS of the lit bounding
+    # box:
+    #
+    #     the boot menu   bbox 433x323  fill 0.113   top-band 0.095   <- a border and text
+    #     sysprep window  bbox 1114x886 fill 0.042   top-band 0.864   <- a SOLID TITLE BAR
+    #
+    # So a firmware menu is a framed box whose top band is nearly empty, and the sysprep window is
+    # a window: a solid bar across its top. The desktop and Setup are already excluded by the lit
+    # fraction above.
+    ys, xs = np.where(a > 90)
+    if len(ys) < 500:
         return False
-    return ("press" in text and "key" in text) or "boot from cd" in text \
-        or "boot manager menu" in text
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    h, w = y1 - y0, x1 - x0
+    if not (h >= 250 and w >= 250 and w < 1800 and h < 900):
+        return False
+    top = a[y0:min(y0 + 30, y1), x0:x1] > 90
+    return float(top.mean()) < 0.35
+
+
 
 
 # = THE WALK ============================================================================
