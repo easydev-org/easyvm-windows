@@ -92,8 +92,8 @@ jobs:
             "name": "windows-ltsc-install",
             "script": "ltsc/steps/install.py",
             "assets": {
-              "windows.iso": "iso-windows-11iot-ltsc",
-              "answer.iso": "answer-windows-11iot-ltsc",
+              "windows.iso": "iso-win11iot-ltsc",
+              "answer.iso": "answer-win11iot-ltsc",
               "virtio-win.iso": "iso-virtio-win"
             },
             "pull": "",

@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|
 | `win11` | x64 | `Win11_25H2_English_x64_v2.iso` | `11/` | `windows-11-install.yml` | `windows-11` |
 | `win10` | x64 | `Win10_22H2_English_x64v1.iso` | `10/` | `windows-10-install.yml` | `windows-10` |
-| `win11iot-ltsc` | x64 | `CLIENT_IOT_LTSC_EVAL_x64` | `ltsc/` | `windows-11iot-ltsc-install.yml` | `windows-11iot-ltsc` |
+| `win11iot-ltsc` | x64 | `CLIENT_IOT_LTSC_EVAL_x64` | `ltsc/` | `windows-ltsc-install-python.yml` | `windows-ltsc` |
 
 **EVERY INSTALL IS ITS OWN WORKFLOW FILE, AND NONE OF THEM HAS A MATRIX.** A dispatch runs one family;
 there is no `strategy:` anywhere in the four files and no `needs:` between them. The reason is that a

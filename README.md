@@ -27,14 +27,14 @@ own tag, so a dispatch runs exactly one install and nothing else can affect it:
 ```sh
 gh workflow run windows-11-install.yml
 gh workflow run windows-10-install.yml
-gh workflow run windows-11iot-ltsc-install.yml
+gh workflow run windows-ltsc-install-python.yml
 ```
 
 | file | walk | publishes |
 |---|---|---|
 | `windows-11-install.yml` | `11/` | `windows-11` |
 | `windows-10-install.yml` | `10/` | `windows-10` |
-| `windows-11iot-ltsc-install.yml` | `ltsc/` | `windows-11iot-ltsc` |
+| `windows-ltsc-install-python.yml` | `ltsc/` | `windows-ltsc` |
 
 ## Every stage that boots a disk starts the SAME machine the installer did
 

@@ -7,7 +7,7 @@ name: windows-11-install
 # (`iso-windows-11`, `iso-virtio-win`, `answer-windows-11`) and publishes one (`windows-11`), so it can
 # be dispatched alone, cancelled alone, and re-run alone.
 #
-# THE SIBLINGS ARE windows-10-install.yml and windows-11iot-ltsc-install.yml. Each is a copy of this shape with
+# THE SIBLINGS ARE windows-10-install.yml and windows-ltsc-install-python.yml. Each is a copy of this shape with
 # its own tags, and the DIFFERENCES ARE THE POINT rather than duplication: a family's medium, its
 # answer CD (which carries a product key and an image selector) and its budget are facts about that
 # family, and a file per family is where those facts are legible.

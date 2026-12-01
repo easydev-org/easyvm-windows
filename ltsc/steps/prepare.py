@@ -3,10 +3,10 @@
 
 = WHAT THIS REPLACES, AND WHY IT IS THE SAME PROBLEM UBUNTU HAD ========================
 
-    `iso-windows-11iot-ltsc`, `answer-windows-11iot-ltsc` and `iso-virtio-win` in the ghcr package are each a `.tar`
+    `iso-win11iot-ltsc`, `answer-win11iot-ltsc` and `iso-virtio-win` in the ghcr package are each a `.tar`
     holding a file - MEASURED in the existing workflow:
 
-        "assets": ["iso-windows-11iot-ltsc:windows.iso.tar", ...]
+        "assets": ["iso-win11iot-ltsc:windows.iso.tar", ...]
         tar -xf virtio-win.tar; mv "$added" virtio-win.iso
 
     The `.tar` in that first line is the wrapper, and the `tar -xf` in the second is what every
@@ -23,10 +23,10 @@
     FILE to the SAME tag. Once it has run, `tarfile.is_tarfile` answers False and the next run does
     nothing but push the bytes it already has - the state the Linux legs are in.
 
-    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-windows-11iot-ltsc` carries a
+    THE THREE ARE CHECKED AGAINST THEIR OWN PINS WHERE A PIN EXISTS. `iso-win11iot-ltsc` carries a
     sha256 in `artifacts-publish.yml`; `iso-virtio-win` is a rolling driver medium whose catalogue
     row has `sha: ""` and `size: "0"` on purpose (see that file), so it is checked only for being a
-    single file that is not itself an archive. `answer-windows-11iot-ltsc` is BUILT from the medium, so its
+    single file that is not itself an archive. `answer-win11iot-ltsc` is BUILT from the medium, so its
     content is whatever `scripts/build-answer.py` made and there is no vendor pin to compare to.
 
 = PREPARE TALKS TO THE PACKAGE AND NOTHING ELSE DOES ==================================
@@ -55,8 +55,8 @@ from easyvm.progress import human_bytes, step as log_step
 MEDIA = (
     # THE LTSC MEDIUM HAS NO SHA PIN IN THE CATALOGUE - see the note above; only its size is
     # checked, and that it is one file rather than an archive of several.
-    ("windows.iso", "iso-windows-11iot-ltsc", "", 0),
-    ("answer.iso", "answer-windows-11iot-ltsc", "", 0),
+    ("windows.iso", "iso-win11iot-ltsc", "", 0),
+    ("answer.iso", "answer-win11iot-ltsc", "", 0),
     ("virtio-win.iso", "iso-virtio-win", "", 0),
 )
 
