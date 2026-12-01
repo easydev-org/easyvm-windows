@@ -18,8 +18,7 @@
     one in `/usr/share/OVMF` restarts the search; the one in the runner image raises its menu.
 
     SO THE ORDER GOES BACK TO DVD=0, DISK=1 - the order that passed ltsc in 872 s - and the menu is
-    answered if it ever appears anyway. `answer_the_firmware` handles it: one DOWN then ENTER picks
-    the DVD row.
+    answered if it ever appears anyway, by ONE ENTER on the row it already highlights.
 
 = THE SAME SHAPE AS THE LINUX LEGS =====================================================
 
@@ -349,8 +348,8 @@ def boot_menu_showing(frame) -> bool:
     The blue is why this cannot be a brightness test alone - mean 2.99 is inside every band wide
     enough to hold the installer's own 0.6..0.8.
 
-    It is answered by ONE DOWN then ENTER: the list's first row is the unbootable disk and the row
-    below it is the DVD, which is what `answer_the_firmware` sends.
+    It is answered by ONE ENTER: the DVD is `bootindex=0` in this leg's `install_args`, so it is the
+    row the menu opens on, and `answer_the_firmware` presses Enter and nothing else.
     """
     import io
     import numpy as np
@@ -413,18 +412,23 @@ async def answer_the_firmware(step, vm) -> None:
                 await vm.key("ret")
                 last = fingerprint
         elif await asyncio.to_thread(boot_menu_showing, frame):
-            # = THE BOOT-DEVICE MENU IS ANSWERED BY MOVING THE SELECTION, NOT BY ENTER ==========
+            # = THE BOOT-DEVICE MENU: ENTER, AND NOTHING ELSE ============================
             #
-            # MEASURED on run 46621166655: the menu's FIRST row is the unbootable disk
-            # (`UEFI Misc Device`) and the DVD (`UEFI QEMU DVD-ROM QM00011`) is the row BELOW it.
-            # A bare Enter would take the disk and fail again; DOWN then ENTER takes the DVD.
+            # THE ROW TO TAKE IS THE FIRST ONE, because the DVD IS bootindex=0 in this leg's own
+            # `install_args`. MEASURED on run 46651530662 and again on 46673844588: a DOWN before the
+            # ENTER moves the selection ONTO THE EMPTY DISK, so the menu is answered and the guest
+            # boots nothing - and because the menu then comes back, the helper presses DOWN+ENTER
+            # again, up to its cap, and the leg spends its budget on a firmware screen.
+            #
+            # (An earlier version of this comment argued the opposite, from a frame captured when the
+            # DVD was bootindex=1. The order was changed back to DVD-first on 3c943d7, and this
+            # handling was left behind. The two have to agree, and the bootindex is the one that
+            # decides.)
             fingerprint = (frame.width, frame.height, len(frame.png), "menu")
             if fingerprint != last:
                 pressed += 1
-                step.note("the boot-device menu is up - DOWN then ENTER to pick the DVD (%d of %d)"
-                          % (pressed, ANSWER_MAX_RETURNS))
-                await vm.key("down")
-                await asyncio.sleep(1 * SETTLE_SCALE)
+                step.note("the boot-device menu is up - ENTER takes the DVD, which is bootindex 0 "
+                          "(%d of %d)" % (pressed, ANSWER_MAX_RETURNS))
                 await vm.key("ret")
                 last = fingerprint
         else:
