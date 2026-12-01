@@ -1,6 +1,37 @@
 #!/usr/bin/env python3
 """windows 11 IoT Enterprise LTSC — the install as a LIST OF PAGES, each waited for exactly once.
 
+    = THE DISK IS FIRST AND THE DVD SECOND, WHICH IS WHAT REMOVES `Press any key` ======
+
+    MEASURED on the walk's own history and on this machine, and it is the whole point of the order
+    below:
+
+    1  `Press any key to boot from CD or DVD` IS NOT THE FIRMWARE'S LINE. `strings` over the very
+       OVMF_CODE_4M.fd these legs boot says `Time out` and `Press any key to enter the Boot Manager
+       Menu` and NOT this sentence - it comes from MICROSOFT'S OWN `bootfix.bin` on the ISO. So no
+       firmware setting, and no `-boot once=`, can suppress it: MEASURED on qemu 10.2 with a
+       NetBSD EFI ISO, `-boot once=d` changed nothing at all (`BdsDxe` printed the same lines with
+       and without it).
+
+    2  OVMF TRIES THE BOOT DEVICES IN bootindex ORDER AND FALLS THROUGH WHEN ONE IS NOT BOOTABLE.
+       MEASURED on the same qemu: an EMPTY sparse disk at bootindex=0 and a bootable ISO at
+       bootindex=1 produce
+
+           BdsDxe: failed to load Boot0003 "UEFI Misc Device" ... Not Found
+           BdsDxe: loading  Boot0002 "UEFI QEMU DVD-ROM QM00011 "
+           BdsDxe: starting Boot0002 ...
+           NetBSD/x86 EFI Boot (x64)
+
+       - the empty disk is passed over and the DVD is started, with NO KEY PRESSED.
+
+    SO: DISK AT 0, DVD AT 1. The first boot finds an empty disk, falls through to the installer, and
+    Windows writes its own EFI loader while installing. Every later boot finds a bootable disk at
+    bootindex=0 and NEVER REACHES THE DVD - so `bootfix.bin` never runs and never asks. The old
+    order (DVD at 0, disk at 1) is what made Setup ask again after its own reboot.
+
+    `answer_the_firmware` STAYS, as the belt to this braces: it is what answers the FIRST prompt,
+    and it costs nothing once the cycle stops repeating.
+
 = THE SAME SHAPE AS THE LINUX LEGS =====================================================
 
     For each page in order:
@@ -125,11 +156,11 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
-        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-device", "ide-cd,drive=media0,bootindex=1",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media1" % answer,
         "-device", "usb-storage,bus=xhci.0,drive=media1,bootindex=2",
         "-drive", "file=%s,if=none,format=raw,id=target" % disk,
-        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-device", "virtio-blk-pci,drive=target,bootindex=0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media2" % virtio,
         "-device", "usb-storage,bus=xhci.0,drive=media2,bootindex=3",
         "-audiodev", "none,id=snd0",
