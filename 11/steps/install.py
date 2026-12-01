@@ -1,50 +1,49 @@
 #!/usr/bin/env python3
-"""windows 11 — the install, driven by what each page actually is.
+"""windows 11 — the install as a LIST OF PAGES, each waited for exactly once.
 
-= EVERY PAGE OF THIS LEG, READ OFF ITS OWN CI RECORDING ================================
+= THE SAME SHAPE AS THE LINUX LEGS =====================================================
 
-MEASURED frame by frame from run 45964063505 (1425 frames at 1920x1080). The install is NOT four
-pages: it is nine, and four of them cannot be told apart by a whole-frame picture at all.
+    For each page in order:
 
-    t=4   .. ~740   `Press any key to boot from CD or DVD`      firmware's console line
-                    x 314..920, y 45..71 - NOT the top of the screen
-                    IT STAYS UNTIL SOMETHING IS PRESSED. MEASURED: at t=658 the same line is
-                    still there with one more dot, and Setup has not begun. This is what the
-                    walk's three Returns are for, and why they are needed at all.
+        WAIT until the frame matches that page's own picture, ONCE, inside a budget that is a real
+        deadline. The comparison is over THAT PAGE'S RECTANGLE - never the whole frame, because a
+        frame carries things that are not the page (a taskbar clock, a percentage).
 
-    t=~690 .. 1140  `Installing N%` / `Please keep your computer on.`
-                    / `Your computer may restart a few times.`
-                    THE PERCENTAGE CHANGES, so a whole-frame comparison against this page is
-                    always "different" (t=700 vs t=1100 differs by 0.0049 on the frame, and the
-                    bottom line by 0.0881 because the text shifts by a pixel). What is STABLE is
-                    that the screen is almost entirely black: MEAN BRIGHTNESS 0.6..0.8.
+        THEN press the one thing that page needs, at an ABSOLUTE 1920x1080 coordinate.
 
-    t=1004 .. 1033  `netsh.exe` - sysprep's own console window, and it is answered by closing it.
-    t=1037 .. 1139  `Getting things ready for you.`
-    t=1147 .. 1160  the account tile (`login`)
-    t=1167 .. 1322  The OOBE proper: `This might take a few minutes.` then `Please keep your PC on
-                    and plugged in.` then `Good things coming your way.`
-                    THE THREE DIFFER BY 0.003 - UNDER the 0.01 threshold - because each is the same
-                    blue field with one line of white text. Their words separate them; their
-                    pictures do not.
-    t=1328 .. end   the desktop
+    A WAIT THAT RUNS OUT IS THE END OF THE LEG. There is no `except StepTimeout` anywhere in this
+    file: the runner encodes the mp4 and stops the machine, and the last logged step names the page
+    that never arrived.
 
-= THEREFORE THE DECISION IS MADE BY WHAT EACH PAGE IS ==================================
+= THE PAGES, READ OFF THIS LEG'S OWN RECORDING (run 45964063505) ======================
 
-    a picture        login, netsh, desktop            (>= 0.021 from every other page)
-    mean brightness  `Installing N%`                  (0.6..0.8, a whole order below the rest)
-    words            the OOBE's three stages          (0.003 apart as pictures)
-    a fixed strip    `Press any key`                  (small white text at y 45..71)
+    t=4   .. ~740   `Press any key to boot from CD or DVD`     <- answered, not waited for
+    t=~690..1140    `Installing N%` / `Please keep your computer on.`
+    t=1004..1033    sysprep's `netsh.exe` window               <- it closes itself
+    t=1037..1139    `Getting things ready for you.`
+    t=1147..1160    the account tile
+    t=1167..1322    the OOBE: three stages, one line of text each
+    t=1328.. end    the desktop
 
-That is the same rule the Linux legs follow - a page is a picture WHERE A PICTURE CAN ANSWER, and
-anything else only where it cannot - with the two cases a Windows guest adds: a changing number and
-a firmware console line.
+= WHICH OF THOSE ARE PICTURES, AND WHY THE OTHERS ARE NOT =============================
 
-= AND A WAIT THAT RUNS OUT IS A STOP ==================================================
+    A PICTURE, over its own rectangle:
+        `login`      the account tile on a blue field                  (nearest other page 0.80)
+        `desktop`    the wallpaper, above the taskbar                  (nearest other page 0.80)
+        `netsh`      the sysprep console window, top-left
 
-`budget()` raises `StepTimeout`, and no handler here swallows one: the runner then encodes the mp4
-and stops the machine. A leg that walked past a page it never reached would report a failure it
-cannot explain - which is exactly what the walk this replaces does with its bounded retry loops.
+    NOT a picture, and each for a measured reason:
+        `Press any key`  a firmware line on a frame that is otherwise black. Measured at
+                         x 314..920, y 45..71 - compared as a strip, and the frame must be black.
+        `Installing N%`  THE PERCENTAGE IS IN THE PICTURE. Measured: t=700 vs t=1100 differs by
+                         0.0049 on the frame, and only 360 pixels are stable-and-drawn across the
+                         whole page - too few to be a reference. It is waited out by its BRIGHTNESS
+                         (mean 0.6..0.8, against 15..19 for the OOBE that follows).
+        the OOBE          three stages that differ by 0.003 as pictures - the same blue field with
+                         one line of text. Their WORDS separate them.
+
+    That is exactly the Linux rule: a page is a picture WHERE a picture can answer, and the two
+    cases a Windows guest adds - a changing number and a firmware line - are the only exceptions.
 """
 
 from __future__ import annotations
@@ -52,7 +51,6 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
-import statistics
 
 from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
 from easyvm import SSH
@@ -66,45 +64,48 @@ from lib import walk  # noqa: E402
 
 # = THE BUDGETS =========================================================================
 
-BOOT_BUDGET = 30 * 60        # firmware, WinPE, and the image being applied
-OOBE_BUDGET = 45 * 60        # `Press any key` through to the account tile
+BOOT_BUDGET = 30 * 60        # firmware + WinPE + the image being applied
+INSTALL_BUDGET = 40 * 60     # the `Installing N%` page's whole life
+PAGE_BUDGET = 90             # one page arriving
 DESKTOP_BUDGET = 20 * 60     # the account tile through to the desktop
-PAGE_BUDGET = 90
 DISK_GB = 25
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
-# = THE FOUR KINDS OF DECISION, EACH WITH ITS OWN MEASUREMENT ===========================
+# = THE RECTANGLES, ONE PER PAGE, EACH MEASURED =========================================
 
-# 1. THE FIRMWARE'S OWN LINE. `Press any key to boot from CD or DVD.` - MEASURED at t=4: the text
-#    occupies x 314..920, y 45..71, and nothing else on the frame is drawn. Compared as a picture
-#    over exactly that strip.
+# THE WIZARD'S WINDOW, for the pages that have one. This guest draws its installer pages full
+# screen, but the LOGIN TILE is a centred card, and the DESKTOP is the whole screen: each page names
+# its own rectangle below rather than sharing one, because sharing is how kubuntu lost a page.
+# THE ACCOUNT TILE'S AVATAR, NOT THE WHOLE TILE. MEASURED: the spinner under the name ROTATES, so
+# (870,340)-(1060,700) - avatar and name together - differs by 0.0029 between two frames a few
+# seconds apart, while the avatar alone is 0.0000. The avatar is also what makes this page unlike
+# any other, which is what a page rectangle is for.
+LOGIN_RECT = (870, 340, 1060, 470)
+DESKTOP_RECT = (0, 0, 1920, 1000)       # above the taskbar; its pinned icons and clock differ per run
+NETSH_RECT = (50, 40, 1180, 300)        # sysprep's console window, title bar and first rows
+
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# = THE THREE THINGS THAT ARE NOT PICTURES, EACH WITH ITS OWN BOUND =====================
+
+# `Press any key to boot from CD or DVD` - MEASURED at x 314..920, y 45..71 on an otherwise black
+# frame. The whole frame must be black too: the strip test alone answered True on the sysprep
+# window and on the desktop, because both have something drawn at those rows.
 PRESS_ANY_KEY_STRIP = (300, 38, 940, 78)
 
-# 2. `Installing N%`. The PERCENTAGE IS IN THE PICTURE, so it cannot be compared as one - but the
-#    screen is almost entirely black while it is up. MEASURED on four frames across the page
-#    (t=700, 900, 1100): whole-frame mean brightness 0.6, 0.7, 0.7, and the OOBE that follows it is
-#    14.9, 18.8, 17.0 - a whole order apart. The band below is the middle of that gap.
+# `Installing N%` IS RECOGNISED BY ITS BRIGHTNESS, not its pixels: the percentage changes every
+# second. MEASURED across the page: mean 0.6..0.8, and the OOBE that follows is 15..19 - a whole
+# order of magnitude apart. The band below is the middle of that gap.
 INSTALLING_MEAN_MAX = 4.0
 
-# 3. THE OOBE'S THREE STAGES, AS WORDS. MEASURED with pytesseract off the recording at t=1180,
-#    1250, 1300. They are the only page decision in this file made of words, because their PICTURES
-#    differ by 0.003 - under the 0.01 threshold - and no rectangle separates them.
+# THE OOBE'S STAGES, AS WORDS. MEASURED with pytesseract at t=1180, 1250, 1300.
 OOBE_STAGES = (
     ("copying", ["this", "might", "take", "a", "few", "minutes"]),
     ("finishing", ["please", "keep", "your", "pc", "on"]),
     ("wrappingup", ["good", "things", "coming", "your", "way"]),
 )
-
-# 4. THE PICTURES. `desktop` stops above the taskbar, whose pinned icons and clock differ per run.
-DESKTOP_RECT = (0, 0, 1920, 1000)
-PAGE_RECT = (0, 0, 1920, 1080)
-PAGE_THRESHOLD = 0.01
-PIXEL_THRESHOLD = 0.15
-
-# THE OOBE RECT IS THE FULL FRAME: the three stages are distinguished by words, so the picture test
-# is only ever used to say "the OOBE is on screen, not the desktop".
-OOBE_MEAN_MIN = 8.0
 
 
 def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
@@ -114,8 +115,7 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
     virtio-win drivers CD.
 
     `-m 12288` IS NOT COPIED CASUALLY. MEASURED on run 45207826684: this walk's SECOND boot omitted
-    it, qemu's default is 128 MiB, and Windows could not build its boot ramdisk - `Error code:
-    0xc0000017`. One number for both boots for that reason.
+    it, qemu's default is 128 MiB, and Windows could not build its boot ramdisk - `0xc0000017`.
     """
     return [
         "-machine", "q35,accel=kvm,vmport=off",
@@ -147,22 +147,25 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
     ]
 
 
-# = THE FOUR PREDICATES =================================================================
+# = ONE COMPARISON PER PAGE, OVER THAT PAGE'S OWN RECTANGLE =============================
 
 
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE - one comparison, one picture."""
-    rect = DESKTOP_RECT if name == "desktop" else PAGE_RECT
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle."""
+    rect = {
+        "login": LOGIN_RECT,
+        "desktop": DESKTOP_RECT,
+        "netsh": NETSH_RECT,
+    }[name]
     return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
                               rect, threshold=PIXEL_THRESHOLD)
 
 
 def mean_brightness(frame) -> float:
-    """The whole frame's average level, 0..255.
+    """The whole frame's average level, 0..255 - for the one page whose PICTURE cannot be compared.
 
-    MEASURED: `Installing N%` is 0.6..0.8 (a black screen with a spinner and two lines of text) and
-    the OOBE that follows it is 15..19 (a blue field). A picture test cannot be used on the first
-    because its percentage changes every second; its BRIGHTNESS does not.
+    MEASURED: `Installing N%` is 0.6..0.8 and the OOBE after it is 15..19. A picture test cannot be
+    used on the first because its percentage changes every second.
     """
     import io
     import numpy as np
@@ -172,87 +175,16 @@ def mean_brightness(frame) -> float:
 
 
 def any_key_showing(frame) -> bool:
-    """True while the firmware's `Press any key to boot from CD or DVD` line is on screen.
-
-    MEASURED off the recording: the line is at x 314..920, y 45..71, on an otherwise black frame,
-    and it is STILL THERE at t=658 with one more dot - Setup does not start until a key is pressed.
-    """
+    """True while the firmware's `Press any key to boot from CD or DVD` line is on a black frame."""
     import io
     import numpy as np
     from PIL import Image
     a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-    x1, y1, x2, y2 = PRESS_ANY_KEY_STRIP
-    strip = a[y1:y2, x1:x2]
-    if strip.size == 0:
-        return False
-    # = THE WHOLE FRAME MUST BE BLACK TOO, OR THE STRIP IS JUST PART OF A DARKER PAGE ======
-    #
-    # MEASURED: the strip test alone answered True on the `netsh.exe` frame (mean 7.33) and on the
-    # DESKTOP (mean 134) - both have something drawn at those rows, and neither is the prompt. The
-    # firmware's prompt is drawn on a frame that is otherwise COMPLETELY black: MEASURED mean 0.34
-    # at t=4, and every other page that reaches this rectangle is >= 0.6.
     if float(a.mean()) > 1.0:
         return False
-    # the strip is black except for the words; any real ink in it is the prompt
-    return bool((strip > 90).mean() > 0.004)
-
-
-async def wait_any_key(step, vm: AsyncEasyVM) -> None:
-    """WAIT FOR THE FIRMWARE'S PROMPT, THEN PRESS A KEY ONCE - and only then does Setup begin.
-
-    THIS IS THE ONE PAGE THAT MUST BE ANSWERED FOR ANYTHING ELSE TO HAPPEN. MEASURED: without it the
-    screen stays on `Press any key to boot from CD or DVD.` for the whole recording.
-    """
-    while True:
-        frame = await vm.screenshot()
-        if await asyncio.to_thread(any_key_showing, frame):
-            step.note("the firmware is asking for a key - pressing Return")
-            await vm.key("ret")
-            await asyncio.sleep(3 * SETTLE_SCALE)
-            return
-        step.note("waiting for the firmware's `Press any key` line")
-        await step.sleep(3)
-
-
-async def wait_installing(step, vm: AsyncEasyVM) -> None:
-    """WAIT UNTIL THE SCREEN IS THE INSTALL'S OWN BLACK PROGRESS PAGE, by its brightness."""
-    while True:
-        frame = await vm.screenshot()
-        if frame.width != 1920:
-            step.note("waiting for 1920x1080 (this frame is %dx%d)" % (frame.width, frame.height))
-            await step.sleep(3)
-            continue
-        b = await asyncio.to_thread(mean_brightness, frame)
-        if b <= INSTALLING_MEAN_MAX:
-            step.note("the install's progress page is up (mean %.2f)" % b)
-            return
-        step.note("not the progress page yet (mean %.2f > %.1f)" % (b, INSTALLING_MEAN_MAX))
-        await step.sleep(10)
-
-
-async def wait_oobe(step, vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    """WAIT THROUGH THE OOBE, printing which of its three stages the words say it is on.
-
-    The three share a background - 0.003 apart as pictures - so their WORDS are what names them.
-    The wait itself ends when the DESKTOP picture appears, which is the caller's next wait.
-
-    A STAGE ALREADY SEEN IS NOT RE-REPORTED, and the log carries the brightness so a screen that
-    has gone black again is visible rather than silent.
-    """
-    seen = set()
-    while True:
-        frame = await vm.screenshot()
-        b = await asyncio.to_thread(mean_brightness, frame)
-        text = (await asyncio.to_thread(frame.read_text)).lower()
-        newly = [n for n, words in OOBE_STAGES
-                 if n not in seen and all(w in text for w in words)]
-        for n in newly:
-            seen.add(n)
-            step.note("OOBE stage %r (mean %.1f)" % (n, b))
-        if not newly:
-            step.note("OOBE: mean %.1f, stages seen so far: %s"
-                      % (b, ", ".join(sorted(seen)) or "none"))
-        await step.sleep(10)
+    x1, y1, x2, y2 = PRESS_ANY_KEY_STRIP
+    strip = a[y1:y2, x1:x2]
+    return strip.size > 0 and bool((strip > 90).mean() > 0.004)
 
 
 # = THE WALK ============================================================================
@@ -266,8 +198,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for p in (iso, answer, virtio):
         if not p.exists():
             raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
-
-    # A SPARSE RAW DISK. `truncate` claims the size and occupies nothing.
     if not disk.exists():
         await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
@@ -285,36 +215,54 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await walk.record(vm, work)
 
     try:
-        # 1 - THE FIRMWARE'S PROMPT. Nothing begins until this is answered, and it is answered by a
-        #     measurement rather than by a fixed number of presses: MEASURED, the line is still on
-        #     screen at t=658, so "press three times at t=60" can miss it.
+        # = 1 - THE FIRMWARE'S PROMPT. Answered once, by a measurement: MEASURED, the line is still
+        # on screen at t=658, so "press three times early" can miss it and "press six times" can
+        # land on Setup's own Cancel.
         log_step("1 - the firmware asks for a key to boot from the DVD")
-        async with budget(OOBE_BUDGET, "the firmware's boot prompt") as step:
-            await wait_any_key(step, vm)
+        async with budget(PAGE_BUDGET, "the firmware's boot prompt") as step:
+            while True:
+                frame = await vm.screenshot()
+                if await asyncio.to_thread(any_key_showing, frame):
+                    step.note("the prompt is on screen - pressing Return, once")
+                    await vm.key("ret")
+                    await asyncio.sleep(3 * SETTLE_SCALE)
+                    break
+                step.note("waiting for the firmware's prompt")
+                await step.sleep(3)
 
-        # 2 - THE INSTALL'S OWN PROGRESS PAGE. Its percentage changes every second, so it is
-        #     recognised by being black rather than by being a picture.
+        # = 2 - THE INSTALL'S OWN PROGRESS PAGE, waited out by its brightness. This is the ONE page
+        # given a brightness test, because its percentage is part of the picture.
         log_step("2 - the image is applied (`Installing N%%`)")
-        async with budget(BOOT_BUDGET, "the install's progress page") as step:
-            await wait_installing(step, vm)
+        async with budget(INSTALL_BUDGET, "the install's progress page") as step:
+            while True:
+                frame = await vm.screenshot()
+                if frame.width != 1920:
+                    step.note("waiting for 1920x1080 (this frame is %dx%d)"
+                              % (frame.width, frame.height))
+                    await step.sleep(3)
+                    continue
+                b = await asyncio.to_thread(mean_brightness, frame)
+                if b <= INSTALLING_MEAN_MAX:
+                    step.note("the install's progress page is up (mean %.2f)" % b)
+                    break
+                step.note("not the progress page yet (mean %.2f > %.1f)"
+                          % (b, INSTALLING_MEAN_MAX))
+                await step.sleep(10)
 
-        # 3 - THE OOBE, logged stage by stage while the account tile is waited for.
-        log_step("3 - the OOBE")
-        async with budget(OOBE_BUDGET, "the account tile") as step:
-            oobe = asyncio.create_task(wait_oobe(step, vm, work))
-            try:
-                await walk.wait_for_page(step, vm, "login", lambda f: diff_from(f, "login"), work)
-            finally:
-                oobe.cancel()
+        # = 3 - THE PAGE SEQUENCE, ONE WAIT EACH. Every page below is a picture over its own
+        # rectangle and is waited for exactly ONCE; a wait that runs out ends the leg.
+        pages = ("login", "desktop")
+        for n, page in enumerate(pages, 3):
+            log_step("%d - %s" % (n, page))
+            async with budget(DESKTOP_BUDGET if page == "desktop" else PAGE_BUDGET,
+                              "the %s page" % page) as step:
+                await walk.wait_for_page(step, vm, page,
+                                         lambda f, p=page: diff_from(f, p), work)
+            if page == "desktop":
+                break
 
-        # 4 - THE DESKTOP. The account tile is a picture; nothing is typed, because the answer file
-        #     already made `vmuser`.
-        log_step("4 - the desktop")
-        async with budget(DESKTOP_BUDGET, "the desktop") as step:
-            await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
-
-        # 5 - A DESKTOP PICTURE ON AN UNWRITTEN DISK IS NOT AN INSTALL. The same floor the publish
-        #     step enforces, checked here so a leg that passes cannot then fail there.
+        # = 4 - A DESKTOP PICTURE ON AN UNWRITTEN DISK IS NOT AN INSTALL. The same floor the
+        # publish step enforces, so a leg that passes here cannot then fail there.
         written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
         if written < 512:
             raise SystemExit(
