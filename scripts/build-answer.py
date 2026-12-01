@@ -88,7 +88,7 @@ PROFILES = {
         # `w11` IS THIS GUEST'S OWN TREE - the one tree that has always worked here.
         "drivers": ["w11", "w10", "2k19"],
     },
-    "windows-10": {
+    "win10": {
         # Windows 10 22H2's consumer medium carries Pro at index 6 as well, and the same generic key
         # selects it. MEASURED against the medium this repository mirrors.
         "key": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",

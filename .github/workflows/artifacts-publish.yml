@@ -75,7 +75,7 @@ jobs:
           #
           # and 1795536030 is 2026-11-24T16:00:30Z. `scripts/fetch-windows-iso.py` makes the four
           # requests that page made, every time, so the URL is minted in the job that uses it.
-          - { tag: "iso-windows-10",         group: "windows", resolve: "windows-10", sha: "", size: "6140975104" }
+          - { tag: "iso-windows-10",         group: "windows", resolve: "win10", sha: "", size: "6140975104" }
           - { tag: "iso-win11iot-ltsc", group: "windows", url: "https://go.microsoft.com/fwlink/?linkid=2270353&clcid=0x409&culture=en-us&country=us", sha: "", size: "5060020224" }
     # NO `if:` HERE, AND THAT IS NOT AN OVERSIGHT: A JOB-LEVEL `if:` CANNOT SEE `matrix`.
     #
@@ -325,7 +325,7 @@ jobs:
         # the ISO row above whose image table is read. The three are one fact seen three ways.
         answer:
           - { family: "win11",         tag: "answer-windows-11",         medium: "iso-windows-11" }
-          - { family: "windows-10",         tag: "answer-windows-10",             medium: "iso-windows-10" }
+          - { family: "win10",         tag: "answer-windows-10",             medium: "iso-windows-10" }
           - { family: "win11iot-ltsc", tag: "answer-win11iot-ltsc",     medium: "iso-win11iot-ltsc" }
     steps:
       - uses: actions/checkout@v4

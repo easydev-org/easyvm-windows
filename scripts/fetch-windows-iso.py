@@ -61,7 +61,7 @@ ORG_ID = "y6jn8c31"
 INSTANCE = "560dc9f3-1aa5-4a2f-b63c-9e18f8d0e175"
 
 CONNECTOR = {
-    "windows-10": {"edition": "2618", "page": "windows10ISO"},
+    "win10": {"edition": "2618", "page": "windows10ISO"},
     "win11": {"edition": "3321", "page": "windows11"},
 }
 
