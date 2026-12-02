@@ -416,13 +416,24 @@ async def answer_the_firmware(step, vm) -> None:
     while pressed < ANSWER_MAX_RETURNS:
         frame = await vm.screenshot()
         if await asyncio.to_thread(any_key_showing, frame):
-            fingerprint = (frame.width, frame.height, len(frame.png))
-            if fingerprint != last:
-                pressed += 1
-                step.note("the firmware is asking for a key - pressed Return %d of at most %d"
-                          % (pressed, ANSWER_MAX_RETURNS))
-                await vm.key("ret")
-                last = fingerprint
+            # = NOTHING IS PRESSED ANY MORE, AND THE REASON IS THE MEDIUM ==============
+            #
+            # These legs used to press Return here, because the firmware's `Press any key to boot
+            # from CD or DVD` waits a few seconds and a leg that misses it lands on the boot-device
+            # menu. That wait is GONE FROM THE MEDIUM ITSELF now - `scripts/strip-anykey.py` republishes
+            # each installation ISO with its own `efisys_noprompt.bin` - so there is nothing to
+            # answer, and a Return here has only downside:
+            #
+            #   * if the prompt is a leftover frame, the press lands on whatever is under it;
+            #   * if the boot menu is up, a Return on the wrong row boots the empty disk.
+            #
+            # The screen is still RECOGNISED, so the log names what the guest is doing, and the frame
+            # is left alone. If a medium ever ships with the prompt again, this branch is where the
+            # press would come back - and the comment above is the measurement that would justify it.
+            if frame.png != last:
+                step.note("the firmware is showing its key prompt - nothing is pressed, the medium "
+                          "no longer needs an answer")
+                last = frame.png
         elif await asyncio.to_thread(boot_menu_showing, frame):
             # = THE BOOT-DEVICE MENU: ENTER, AND NOTHING ELSE ============================
             #
@@ -436,13 +447,10 @@ async def answer_the_firmware(step, vm) -> None:
             # DVD was bootindex=1. The order was changed back to DVD-first on 3c943d7, and this
             # handling was left behind. The two have to agree, and the bootindex is the one that
             # decides.)
-            fingerprint = (frame.width, frame.height, len(frame.png), "menu")
-            if fingerprint != last:
-                pressed += 1
-                step.note("the boot-device menu is up - ENTER takes the DVD, which is bootindex 0 "
-                          "(%d of %d)" % (pressed, ANSWER_MAX_RETURNS))
-                await vm.key("ret")
-                last = fingerprint
+            if frame.png != last:
+                step.note("the boot-device menu is up - nothing is pressed here either, and that IS "
+                          "a change from the runs that answered it")
+                last = frame.png
         else:
             last = None               # left the prompt, so the next one is a new appearance
         await asyncio.sleep(2 * SETTLE_SCALE)
