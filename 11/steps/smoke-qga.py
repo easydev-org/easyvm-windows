@@ -96,10 +96,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(BOOT_BUDGET, "the guest to start") as step:
             while True:
                 frame = await vm.screenshot()
-                text = (await asyncio.to_thread(frame.read_text)).lower()
-                if any(k in text for k in ("windows", "sign in", "setup", "welcome", "user")):
-                    step.note("the guest is running Windows")
+                text = (await asyncio.to_thread(frame.read_text)).strip().replace("\n", " ")
+                low = text.lower()
+                if any(k in low for k in ("windows", "sign in", "setup", "welcome", "user")):
+                    step.note("the guest is running Windows: %r" % text[:70])
                     break
+                # = EVERY POLL PRINTS, WHICH THE FIRST VERSION DID NOT ================
+                #
+                # MEASURED on run 46935785043: this loop printed nothing for seven minutes because
+                # only the successful branch had a note. A wait that says nothing cannot be told
+                # from a hang, and that is the same fault this family fixed in the install legs.
+                step.note("waiting for the guest: screen said %r" % text[:70])
                 await step.sleep(10)
 
         log_step("the QEMU guest agent")
