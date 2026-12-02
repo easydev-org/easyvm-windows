@@ -57,7 +57,11 @@ MEDIA = (
     #   { tag: "iso-windows-10", group: "windows", resolve: "windows-10", sha: "", size: "6140975104" }
     # - the tag is chosen by `resolve` at publish time and no sha256 is recorded, so the only
     # check here is the size and that it is one file rather than an archive of several.
-    ("windows.iso", "iso-windows-10", "", 6140975104),
+    # NO SIZE PIN: `artifacts-publish.yml` rebuilds this medium with its own `efisys_noprompt.bin`,
+    # and a rebuilt ISO's length is genisoimage's to choose - two runs of the same inputs can differ
+    # by a few KiB. MEASURED on run 46853294621: `windows.iso is 6140092416 bytes, the catalogue says
+    # 6140975104`, and the leg died before it started.
+    ("windows.iso", "iso-windows-10", "", 0),
     ("answer.iso", "answer-windows-10", "", 0),
     ("virtio-win.iso", "iso-virtio-win", "", 0),
 )
@@ -162,7 +166,17 @@ async def prepare(work: pathlib.Path) -> None:
                 raise SystemExit("%s sha256 is %s, the pin is %s" % (filename, got, sha))
             log_step("  sha256 matches", got[:16] + "...")
         else:
-            log_step("  no vendor pin for this medium (see the header)")
+            # = A FLOOR, BECAUSE "NO PIN" MUST NOT MEAN "NO CHECK" ==================
+            #
+            # `size` is 0 for the media `artifacts-publish.yml` rebuilds, because a rebuilt ISO's
+            # length is genisoimage's to choose. An unchecked file could still be a 404 page that
+            # arrived with 200, and that would be pushed behind the tag where nobody looks. These are
+            # installation media of gigabytes, so anything that is not one is refused here.
+            if filename.endswith(".iso") and got_size < (2 << 30):
+                dest.unlink(missing_ok=True)
+                raise SystemExit("%s is %d bytes - too small to be an installation medium"
+                                 % (filename, got_size))
+            log_step("  no vendor pin for this medium (size floor 2 GiB passed)")
         to_push.append((tag, dest))
 
     log_step("publish %d file(s)" % len(to_push))

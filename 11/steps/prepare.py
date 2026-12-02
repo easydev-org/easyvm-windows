@@ -53,9 +53,23 @@ from easyvm.progress import human_bytes, step as log_step
 # Each row is: the filename the install script asks for, the tag it lives under, the sha256 it must
 # have ("" means "no vendor pin exists; see the note above"), and the size in bytes (0 = unknown).
 MEDIA = (
-    ("windows.iso", "iso-windows-11",
-     "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32",
-     7736125440),
+    # = THE MEDIUM IS NO LONGER THE ONE MICROSOFT PUBLISHES, SO ITS PIN IS GONE =======
+    #
+    # This row used to carry Microsoft's sha256 (`d141f603...`) and its byte length (7,736,125,440),
+    # which was right while the tag held the vendor's file unchanged. `artifacts-publish.yml` now
+    # rebuilds every installation medium with its own `efisys_noprompt_bin`, because the firmware's
+    # `Press any key` window is a race this family lost on run 46829465846 (2400 s on the boot-device
+    # menu) and won on run 32c5b98 - the same code and the same medium.
+    #
+    # A REBUILT ISO CANNOT MATCH THE VENDOR'S HASH, AND ITS LENGTH IS NOT STABLE: genisoimage lays the
+    # file system out itself, so two runs of the same inputs can differ by a few KiB. Pinning either
+    # here would fail every leg at the first step, which is what run 46853294621 did:
+    #
+    #     windows.iso is 6140092416 bytes, the catalogue says 6140975104
+    #
+    # The check that is still meaningful is that the file is an ISO OF THE RIGHT ORDER OF SIZE, which
+    # the floor below states, and that it carries the boot records the publisher re-verified.
+    ("windows.iso", "iso-windows-11", "", 0),
     ("answer.iso", "answer-windows-11", "", 0),
     ("virtio-win.iso", "iso-virtio-win", "", 0),
 )
@@ -163,7 +177,17 @@ async def prepare(work: pathlib.Path) -> None:
                 raise SystemExit("%s sha256 is %s, the pin is %s" % (filename, got, sha))
             log_step("  sha256 matches", got[:16] + "...")
         else:
-            log_step("  no vendor pin for this medium (see the header)")
+            # = A FLOOR, BECAUSE "NO PIN" MUST NOT MEAN "NO CHECK" ==================
+            #
+            # `size` is 0 for the media `artifacts-publish.yml` rebuilds, because a rebuilt ISO's
+            # length is genisoimage's to choose. An unchecked file could still be a 404 page that
+            # arrived with 200, and that would be pushed behind the tag where nobody looks. These are
+            # installation media of gigabytes, so anything that is not one is refused here.
+            if filename.endswith(".iso") and got_size < (2 << 30):
+                dest.unlink(missing_ok=True)
+                raise SystemExit("%s is %d bytes - too small to be an installation medium"
+                                 % (filename, got_size))
+            log_step("  no vendor pin for this medium (size floor 2 GiB passed)")
         to_push.append((tag, dest))
 
     log_step("publish %d file(s)" % len(to_push))
