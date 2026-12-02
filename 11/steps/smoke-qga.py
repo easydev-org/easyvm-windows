@@ -82,7 +82,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("boot the published disk")
     async with budget(BOOT_BUDGET, "the published disk") as step:
         await vm.launch(disk=str(disk), args=install_args(str(disk)),
-                        overlay=False, timeout_sec=BOOT_BUDGET)
+                        overlay=False, timeout_sec=BOOT_BUDGET, os="windows")
         step.note("qemu answered")
     await walk.record(vm, work)
 
@@ -128,18 +128,34 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(QGA_BUDGET, "the QEMU guest agent") as step:
             while True:
                 try:
-                    result = await vm.qga("guest-ping", timeout=20.0)
+                    # = THE DAEMON'S OWN VERB, NOT THE PROTOCOL'S COMMAND NAME ==========
+                    #
+                    # `internal/daemon/launch.go`'s `qgaOne` switches on the FIRST WORD and knows
+                    # three: `ping`, `info` and `exec <line>`. This used to send `guest-ping` and
+                    # `guest-exec`, which are the QGA protocol's names and match no branch, so the
+                    # daemon answered
+                    #
+                    #     `qga` does not know "guest-ping"; it knows ping, info and exec
+                    #
+                    # on every poll - a smoke that could never pass no matter how well the agent
+                    # was installed. MEASURED on runs 46941379144, 46943517043 and 46945731181.
+                    result = await vm.qga("ping", timeout=20.0)
                     if result.status == 0:
                         break
                 except Exception:  # noqa: BLE001 - a closed port means "not yet"
                     pass
                 await step.sleep(5)
-        log_step("the guest agent answered `guest-ping`")
+        log_step("the guest agent answered `ping`")
 
-        # AND IT IS USABLE, NOT MERELY PRESENT. `guest-ping` proves the channel exists; an exec
-        # proves the agent will run something for the host, which is what every later stage wants.
-        log_step("`guest-exec` through the agent")
-        reply = await vm.qga("guest-exec", timeout=30.0)
-        log_step("guest-exec answered", (reply.output or "")[:200])
+        # AND IT IS USABLE, NOT MERELY PRESENT. `ping` proves the channel exists; an `exec` proves
+        # the agent will run something for the host, which is the whole point of this stage - "run
+        # an arbitrary command in the guest". THE COMMAND IS THE GUEST'S OWN: this disk is Windows,
+        # so it is `cmd.exe /c`, and `ver` is the one thing every Windows answers without arguments,
+        # a profile or a PATH. The daemon picks the wrapper from the launch's `os: windows`.
+        log_step("`exec` through the agent")
+        reply = await vm.qga("exec ver", timeout=60.0)
+        if reply.status != 0:
+            raise SystemExit("`exec ver` answered status %d: %r" % (reply.status, reply.output[:400]))
+        log_step("`exec` answered", (reply.output or "").strip()[:200])
     finally:
         await vm.stop()
