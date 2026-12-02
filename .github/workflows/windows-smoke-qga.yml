@@ -1,0 +1,64 @@
+name: windows-smoke-qga
+
+# DOES THE PUBLISHED DISK'S GUEST AGENT ANSWER?
+#
+# The install leg publishes a disk; that says nothing about whether the QEMU agent inside it can be
+# reached. MEASURED why that claim needs its own stage: run 46897831698 reached
+#
+#     at page 'desktop' (0.0000 differs)
+#     the install is over (disk 8575 MiB allocated)
+#
+# and then the leg FAILED at `step 'the QEMU guest agent' exceeded its 120s budget`. The install was
+# complete and publishable; the probe was in the wrong stage, and it was the stage's failure instead
+# of the artifact's fact.
+#
+# SO THE PROBE LIVES HERE: boot the disk that was published, attach the agent's virtio-serial port,
+# and ask it to answer `guest-ping` and then `guest-exec`.
+#
+# IT PUBLISHES NOTHING. `out:` is empty, so the only artifact is the recording - which is what a
+# person watches when the agent does not come up.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED disk whose agent to test"
+        default: "windows-11"
+      disk_gb:
+        description: "the disk the published image is written into"
+        default: "25"
+      disks_repository:
+        description: "the ghcr repository that holds the disk"
+        default: "easydev-org/easyvm-windows"
+
+concurrency:
+  group: windows-smoke-qga-${{ inputs.from_tag }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  smoke:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5-raw
+      group: windows-smoke-qga-${{ inputs.from_tag }}
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: ${{ inputs.disk_gb }}
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "${{ inputs.from_tag }}-smoke-qga",
+            "script": "11/steps/smoke-qga.py",
+            "pull": "${{ inputs.from_tag }}",
+            "out": "",
+            "timeout": 30
+          }
+        ]
