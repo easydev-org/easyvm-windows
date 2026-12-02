@@ -569,10 +569,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         pages = ("login", "desktop")
         for n, page in enumerate(pages, 3):
             log_step("%d - %s" % (n, page))
-            # THE OOBE IS NOT A PAGE ARRIVING IN 90 s. MEASURED on windows 11's recording: the
-            # `Installing N%` page holds for 450 s and the OOBE's three stages come after it, so the
-            # wait for the account tile gets OOBE_BUDGET while the desktop keeps its own.
-            page_budget = {"login": OOBE_BUDGET, "desktop": DESKTOP_BUDGET}.get(page, PAGE_BUDGET)
+            # = THE WAIT FOR `login` COVERS THE WHOLE INSTALL, BECAUSE IT STARTS AT 0% =====
+            #
+            # MEASURED on run 46863471248 (the first leg that could SEE the blue page): the progress
+            # page matched 89 s after boot, while `Installing Windows 11` still read a single-digit
+            # percentage, and the guest needed the full install plus an OOBE after that. `OOBE_BUDGET`
+            # alone is 30 minutes and the leg timed out at
+            #
+            #     ::error::step 'the login page' exceeded its 1800s budget
+            #     (last seen: waiting for 'login' (0.2964 differs))
+            #
+            # with the screen still saying `Installing Windows 11 - 27% complete`.
+            #
+            # The successful recording on the OLD medium looked like an 8-minute wait only because the
+            # firmware's `Press any key` had already spent fifteen minutes in front of it; the install
+            # was most of the way through by the time the page was even looked for. Removing that
+            # prompt moved all of that time into this wait.
+            page_budget = {
+                "login": INSTALL_BUDGET + OOBE_BUDGET,
+                "desktop": DESKTOP_BUDGET,
+            }.get(page, PAGE_BUDGET)
             async with budget(page_budget, "the %s page" % page) as step:
                 await walk.wait_for_page(step, vm, page,
                                          lambda f, p=page: diff_from(f, p), work)

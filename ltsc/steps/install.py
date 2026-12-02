@@ -555,7 +555,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # AND THE START MENU IS REFUSED BY THE PICTURE: MEASURED, t=1600 scores 0.2337 against the
         # desktop and t=1700 scores 0.0000 - so the wait cannot mistake the menu for the end.
         log_step("3 - the desktop")
-        async with budget(DESKTOP_BUDGET, "the desktop") as step:
+        # = THIS WAIT COVERS THE WHOLE INSTALL, BECAUSE IT STARTS AT 0% ==================
+        #
+        # MEASURED on run 46864725347 (the first ltsc leg that could SEE the blue progress page): the
+        # page matched early, while `Installing Windows 11` still read a single-digit percentage, and
+        # the guest then needed the install plus an OOBE. The leg timed out at
+        #
+        #     ::error::step 'the desktop' exceeded its 1200s budget
+        #     (last seen: waiting for 'desktop' (0.9466 differs))
+        #     screen said 'Installing Windows 11 | Your PC will restart several times...'
+        #
+        # `DESKTOP_BUDGET` alone is 20 minutes and only ever had to hold the tail, because on the OLD
+        # medium the firmware's `Press any key` spent fifteen minutes in front of it. Removing that
+        # prompt moved all of that time in here.
+        async with budget(INSTALL_BUDGET + DESKTOP_BUDGET, "the desktop") as step:
             await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
 
         # = 4 - A DESKTOP PICTURE ON AN UNWRITTEN DISK IS NOT AN INSTALL. The same floor the
