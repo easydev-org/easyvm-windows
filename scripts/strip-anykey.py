@@ -147,6 +147,25 @@ def rebuild(root, out, got):
         "-c", cat,
         "-eltorito-alt-boot",
         "-e", efi,
+        # = THE UEFI ENTRY NEEDS `-boot-load-size 1`, WHICH IS NOT A SIZE ========
+        #
+        # MEASURED, comparing the vendor's medium with the first rebuild of it:
+        #
+        #     vendor    El Torito boot img : 2  UEFI  y  none  ...  1        536
+        #                                                        ^ Ldsiz  ^ LBA
+        #     rebuilt   El Torito boot img : 2  UEFI  y  none  ...  2880     1763
+        #
+        # 1 IS THE EL TORITO CONVENTION FOR "LOAD THE WHOLE IMAGE". It is not one 512-byte sector;
+        # the image it names is the ~1.3 GB FAT volume that carries EFI/BOOT/BOOTX64.EFI. Letting
+        # genisoimage choose gave 2880 - 1.44 MB - and a UEFI firmware handed that much of a boot
+        # loader has nowhere near enough to start: MEASURED on run 46854047232, whose windows-11 leg
+        # sat at `waiting for 1920x1080 (this frame is 640x480)` and then `not the progress page yet`
+        # for its whole budget.
+        #
+        # The BIOS entry keeps `-boot-load-size 8`, which is what the vendor's medium also has: that
+        # ONE is a real sector count, because `boot/etfsboot.com` is a small loader that reads the
+        # rest itself.
+        "-boot-load-size", "1",
         "-no-emul-boot",
         "-o", out,
     ]
@@ -169,6 +188,27 @@ def verify(out):
     print("    boot entries: BIOS=%s UEFI=%s" % (has_bios, has_uefi))
     if not (has_bios and has_uefi):
         raise SystemExit("the rebuilt medium lost a boot entry:\n%s" % txt[-2000:])
+    # = AND THE UEFI ENTRY MUST SAY Ldsiz=1, BECAUSE 1 MEANS "THE WHOLE IMAGE" ====
+    #
+    # MEASURED on the first rebuild: the entry read 2880, i.e. 1.44 MB, and the leg that booted it
+    # stayed at 640x480 for its whole budget. A rebuild that produced that again would be a medium
+    # that cannot start on UEFI, so it is refused here rather than at a leg's first step.
+    import re as _re
+    uefi_row = None
+    for line in txt.splitlines():
+        if " UEFI " in line and "boot img" in line:
+            uefi_row = line
+            break
+    if uefi_row is None:
+        raise SystemExit("no UEFI row in the rebuilt medium's El Torito table")
+    fields = uefi_row.split()
+    ldsiz = fields[-2] if len(fields) >= 2 else "?"
+    print("    UEFI load size: %s (1 means the whole image)" % ldsiz)
+    if ldsiz != "1":
+        raise SystemExit(
+            "the rebuilt medium's UEFI entry says -boot-load-size %s; only 1 loads the whole "
+            "1.3 GB EFI image, and anything else leaves the firmware with too little to boot:\n%s"
+            % (ldsiz, uefi_row))
     size = os.path.getsize(out)
     print("    size: %d bytes" % size)
     if size < (100 << 20):
