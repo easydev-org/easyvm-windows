@@ -516,7 +516,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     if await asyncio.to_thread(progress_page_showing, frame):
                         step.note("the install's progress page is up")
                         break
-                    step.note("not the progress page yet")
+                    # = THE SCORE AND THE WORDS, AS EVERY OTHER WAIT DOES ==========
+                    #
+                    # MEASURED on run 46863471248 (windows-11 on the first good rebuilt medium):
+                    # this loop printed only `not the progress page yet` for twenty-six minutes,
+                    # and a line that names no screen cannot say whether the install is running, the
+                    # firmware is waiting, or the guest has stopped drawing.
+                    #
+                    # The progress test here is a brightness band plus ink at the bottom, which is
+                    # what a DARK `Installing N%` page needs - but it is a picture test, and a picture
+                    # test that fails says nothing about what it saw instead. The words do.
+                    _txt = (await asyncio.to_thread(frame.read_text)).strip().replace("\n", " ")[:70]
+                    step.note("not the progress page yet | screen said %r" % _txt)
                     await step.sleep(5)
             finally:
                 answering.cancel()
