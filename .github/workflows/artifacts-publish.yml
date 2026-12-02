@@ -225,7 +225,26 @@ jobs:
         # IT ONLY TOUCHES A WINDOWS MEDIUM: `group == 'windows'` is what marks the three ISO rows, and
         # the same job also mirrors virtio-win and the macOS recovery images, none of which has a
         # `Press any key` prompt to remove.
-        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows'
+        # = windows-10 IS EXCLUDED, AND THAT IS A MEASUREMENT, NOT AN OVERSIGHT =======
+        #
+        # The rebuild is correct on this medium - El Torito shows
+        # `2 UEFI none ... 1 /efi/microsoft/boot/efisys_noprompt.bin`, and the ISO9660 volume id
+        # reads back as `CCCOMA_X64FRE_EN-US_DV9` - but Windows 10 SETUP ITSELF becomes unusable on
+        # the rebuilt image. MEASURED, same code and same leg:
+        #
+        #     vendor medium (run 143260562841)   06:12:47 setup -> 06:26:12 desktop   833 s, PASSED
+        #     rebuilt medium (run 46911228964)   'Collecting information | Installing Windows'
+        #                                        for 75 minutes, then the budget expired
+        #
+        # A 5x slowdown that only affects windows 10, on a medium whose boot records verify, is most
+        # likely the UDF file layout genisoimage produces: the vendor image is authored by
+        # `CDIMAGE 2.56`, and Setup streams `sources/install.*` off the disc.
+        #
+        # SO THIS ROW KEEPS THE VENDOR MEDIUM until that is understood. Windows 10 is the leg that
+        # never needed the no-prompt fix as badly: MEASURED, it pressed the key in time on every run
+        # that reached it (`[06:12:39] the firmware is asking for a key - pressed Return 1`), while
+        # windows-11 and ltsc are the two that missed it.
+        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows' && matrix.artifact.tag != 'iso-windows-10'
         run: |
           set -eu
           # THE PULLED FILE IS NAMED BY ITS TAG - `.../iso-windows-11`, no `.iso` on the end - because
