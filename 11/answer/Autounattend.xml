@@ -303,12 +303,12 @@ __LABCONFIG__
              improvement must not be able to break a working install. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>6</Order>
-          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vioserial (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial /subdirs /install) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vioserial (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial /subdirs /install) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
           <Description>Install the virtio-serial driver the agent needs</Description>
         </RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add">
           <Order>7</Order>
-          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi (echo found the agent MSI on %d: &amp; msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart /l*v C:\Windows\Temp\qga-msi.log) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi (echo found the agent MSI on %d: &amp; msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart /l*v C:\Windows\Temp\qga-msi.log) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
           <Description>Install the QEMU guest agent from the virtio-win medium</Description>
         </RunSynchronousCommand>
 
@@ -328,7 +328,7 @@ __LABCONFIG__
              read and a silent failure here looks exactly like an agent that is not installed. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>8</Order>
-          <Path>cmd.exe /c sc.exe config QEMU-GA start= auto &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Path>cmd.exe /c sc.exe config QEMU-GA start= auto &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
           <Description>Set the QEMU guest agent to start automatically</Description>
         </RunSynchronousCommand>
         <!-- = AND START IT, WHICH `/qn` DOES NOT ==================================
@@ -345,7 +345,7 @@ __LABCONFIG__
              exit 0, so this is safe to run on every install. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>9</Order>
-          <Path>cmd.exe /c sc.exe start QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Path>cmd.exe /c sc.exe start QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
           <Description>Start the QEMU guest agent now</Description>
         </RunSynchronousCommand>
         <!-- = AND WRITE WHAT HAPPENED SOMEWHERE A RUNNER CAN READ ================
@@ -354,7 +354,7 @@ __LABCONFIG__
              smoke can be diagnosed from instead of guessed at. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>10</Order>
-          <Path>cmd.exe /c sc.exe query QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Path>cmd.exe /c sc.exe query QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
           <Description>Record the QEMU guest agent service state</Description>
         </RunSynchronousCommand>
       </RunSynchronous>
