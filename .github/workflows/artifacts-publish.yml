@@ -197,6 +197,7 @@ jobs:
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
       - name: remove the `Press any key` wait from a Windows medium
+        id: noanykey
         # = THE ONE RACE IN THE WINDOWS LEGS, REMOVED AT THE SOURCE ==================
         #
         # `bootfix.bin` prints `Press any key to boot from CD or DVD` and waits a few seconds for a
@@ -256,6 +257,8 @@ jobs:
           # THE TOOL LEAVES THE ORIGINAL ALONE AND WRITES A SIBLING, so a failure here cannot destroy
           # the download that took ten minutes.
           out="${src%.iso}-noanykey.iso"
+          # THE TOOL COPIES A NON-INSTALLATION MEDIUM THROUGH UNCHANGED, so `$out` exists either way
+          # and this step always publishes exactly one file under the one name it printed.
           python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out"
           # THE RESULT IS READ BACK, NOT ASSUMED. The tool already refuses a rebuild that lost a boot
           # entry; this repeats the check on the file that will actually be pushed, because a medium
@@ -277,7 +280,18 @@ jobs:
         # and the archive says it instead.
         run: |
           set -eu
-          src="${{ steps.fetch.outputs.path }}"
+          # = THE NAME IS WHATEVER THE PREVIOUS STEP SAID IT IS ========================
+          #
+          # `fetch` names the file after its TAG (`.../iso-windows-11`), and the no-prompt step renames
+          # it to `...iso-windows-11.iso` and then to `-noanykey.iso`. MEASURED on run 46847545305:
+          # packing the FETCH path after that rename failed with
+          #
+          #     tar: iso-windows-11: Cannot stat: No such file or directory
+          #
+          # because the file it named had been moved. So the path comes from the LAST step that knew
+          # it, and `fetch` is only the fallback for rows the no-prompt step does not touch.
+          src="${{ steps.noanykey.outputs.path }}"
+          [ -n "$src" ] || src="${{ steps.fetch.outputs.path }}"
           dir=$(dirname "$src")
           base=$(basename "$src")
           case "$base" in
