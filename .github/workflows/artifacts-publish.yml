@@ -227,11 +227,17 @@ jobs:
         if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows'
         run: |
           set -eu
+          # THE PULLED ASSET IS NAMED BY ITS TAG, not by its extension: `mirror-one.sh` writes
+          # `.../iso-windows-11`, with no `.iso` on the end. MEASURED on run 46846505647, which failed
+          # here on `the pulled asset is not an ISO` while holding a perfectly good 7.7 GB image. So
+          # the file is identified by ITS CONTENT - an ISO9660/CD001 signature at sector 16 - which is
+          # also the only check that would notice a truncated download.
           src="${{ steps.fetch.outputs.path }}"
-          case "$src" in
-            *.iso) ;;
-            *) echo "::error::the pulled asset is not an ISO: $src"; exit 1 ;;
-          esac
+          magic=$(dd if="$src" bs=1 skip=$((16*2048+1)) count=5 2>/dev/null | tr -d '\0')
+          if [ "$magic" != "CD001" ]; then
+            echo "::error::$src does not carry an ISO9660 'CD001' signature at sector 16 (got '$magic')"
+            exit 1
+          fi
           # THE TOOLS ARE INSTALLED HERE, IN THIS STEP, because `publish` installs none: the `answer`
           # job is the one that has `xorriso` and it runs later.
           #
@@ -243,7 +249,9 @@ jobs:
           sudo apt-get install -y -qq p7zip-full genisoimage xorriso
           # THE TOOL LEAVES THE ORIGINAL ALONE AND WRITES A SIBLING, so a failure here cannot destroy
           # the download that took ten minutes.
-          out="${src%.iso}-noanykey.iso"
+          # `src` has no `.iso` suffix (see above), so the output is named beside it rather than by
+          # stripping an extension that is not there.
+          out="${src}.noanykey"
           python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out"
           # THE RESULT IS READ BACK, NOT ASSUMED. The tool already refuses a rebuild that lost a boot
           # entry; this repeats the check on the file that will actually be pushed, because a medium
