@@ -57,7 +57,10 @@ jobs:
           {
             "name": "${{ inputs.from_tag }}-smoke-qga",
             "script": "11/steps/smoke-qga.py",
-            "pull": "${{ inputs.from_tag }}",
+            "assets": {
+              "disk.raw": "${{ inputs.from_tag }}"
+            },
+            "pull": "",
             "out": "",
             "timeout": 30
           }
