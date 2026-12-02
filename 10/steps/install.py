@@ -197,10 +197,46 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
 
 
 def diff_from(frame, name: str) -> float:
-    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle."""
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle.
+
+    = A BLACK SCREEN IS NOT THE SETUP PAGE, AND IT SCORED 0.0000 =====================
+    #
+    # MEASURED on run 46848611473's windows-10 leg: the wait for `setup` printed
+    #
+    #     waiting for 'setup' (0.0000 differs) | screen said ''
+    #     at page 'setup' (0.0000 differs)
+    #
+    # - a PERFECT match, decided while the guest was drawing nothing at all. `SETUP_RECT` is
+    # (0,20)-(1920,100), the deep purple band Windows Setup puts across the top; an unlit screen is
+    # black, and black is within `PIXEL_THRESHOLD` of dark purple on that band alone. The leg then
+    # started the desktop's 900 s budget while Setup had not begun - the next frames read
+    # `Setup Is starting` and later `This might take several minutes`, and the budget ran out.
+    #
+    # `walk.wait_for_page` refuses a frame whose WHOLE screen is blank, but this page's identity is
+    # an 80-pixel band, so a frame that is blank everywhere else still compared. So the whole frame
+    # is checked here as well: there is nothing on a Windows Setup page that leaves the screen dark,
+    # and a page that cannot be seen is not this page.
+    """
     rect = {"setup": SETUP_RECT, "desktop": DESKTOP_RECT}[name]
-    return frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
-                              rect, threshold=PIXEL_THRESHOLD)
+    score = frame.differs_from(str(STEPS / ("reference/page-%s.png" % name)),
+                               rect, threshold=PIXEL_THRESHOLD)
+    if name == "setup" and not _screen_has_content(frame):
+        return 9.9
+    return score
+
+def _screen_has_content(frame) -> bool:
+    """True when the frame is not essentially black.
+
+    MEASURED against the frames this leg really produces: a `Installing Windows` page reads a mean of
+    71 and a finished Setup pass 71..72, while a screen that has drawn nothing reads 0.0..0.2. The
+    gate at 8 sits far from both.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    return float(a.mean()) > 8.0
+
 
 
 # WHAT THE FIRMWARE'S PROMPT SAYS, LOWERCASED, AND HOW CLOSE A FRAME MUST BE TO IT.
