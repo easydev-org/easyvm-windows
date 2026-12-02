@@ -183,7 +183,11 @@ async def prepare(work: pathlib.Path) -> None:
             # length is genisoimage's to choose. An unchecked file could still be a 404 page that
             # arrived with 200, and that would be pushed behind the tag where nobody looks. These are
             # installation media of gigabytes, so anything that is not one is refused here.
-            if filename.endswith(".iso") and got_size < (2 << 30):
+            # ONLY THE INSTALLATION MEDIUM. `answer.iso` is the answer CD - tens of megabytes of XML
+            # and drivers - and `virtio-win.iso` is a driver CD; neither is an installation medium and
+            # neither is gigabytes. MEASURED on run 46854694832: a blanket floor refused `answer.iso`
+            # at 43.6 MiB, which is exactly the size it should be.
+            if filename == "windows.iso" and got_size < (2 << 30):
                 dest.unlink(missing_ok=True)
                 raise SystemExit("%s is %d bytes - too small to be an installation medium"
                                  % (filename, got_size))
