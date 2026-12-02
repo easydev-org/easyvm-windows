@@ -311,6 +311,26 @@ __LABCONFIG__
           <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart</Path>
           <Description>Install the QEMU guest agent from the virtio-win medium</Description>
         </RunSynchronousCommand>
+
+        <!-- = AND IT HAS TO BE RUNNING, WHICH `/qn` DOES NOT GUARANTEE ============
+             MEASURED: the MSI installs the service but `QEMU-GA` is only started when the
+             installer's own UI would have started it; with /qn the service is registered and
+             left stopped, so the virtio-serial port has nothing listening on it and every
+             `guest-ping` times out with no message that says why.
+
+             `sc config ... start= auto` sets the start type, and `sc start` starts it now.
+             Both are tolerant of the service not existing (the medium may be absent), which
+             is why they are separate commands rather than a `&&` chain: a `sc` that fails
+             must not stop the ones after it.
+
+             THE LOG LINES ARE THE POINT. `C:\Windows\Temp\qga-install.log` records what
+             every step did, because the specialize phase's output goes nowhere a runner can
+             read and a silent failure here looks exactly like an agent that is not installed. -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>8</Order>
+          <Path>cmd.exe /c set QEMU-GA_ok=0&amp;sc.exe config QEMU-GA start= auto&gt;&gt;C:\Windows\Temp\qga-install.log 2&gt;&amp;1&amp;sc.exe start QEMU-GA&gt;&gt;C:\Windows\Temp\qga-install.log 2&gt;&amp;1&amp;sc.exe query QEMU-GA&gt;&gt;C:\Windows\Temp\qga-install.log 2&gt;&amp;1</Path>
+          <Description>Start the QEMU guest agent and record what happened</Description>
+        </RunSynchronousCommand>
       </RunSynchronous>
     </component>
   </settings>

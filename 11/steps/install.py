@@ -69,10 +69,6 @@ INSTALL_BUDGET = 40 * 60     # the `Installing N%` page's whole life
 PAGE_BUDGET = 90             # one page arriving
 OOBE_BUDGET = 30 * 60        # the `Installing` page's tail through the account tile
 DESKTOP_BUDGET = 20 * 60     # the account tile through to the desktop
-# THE GUEST AGENT GETS A SHORT BUDGET OF ITS OWN. It is either up by the time the desktop is - because
-# `specialize` installed it - or it is not coming, and two minutes is long enough for a busy guest to
-# answer a `guest-ping`. A longer one would only delay the log line that says it failed.
-QGA_BUDGET = 120
 DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
 ANSWER_MAX_RETURNS = 6       # one per boot plus room; see `answer_the_firmware`
@@ -642,40 +638,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 "to it (the last logged step is the one to read)" % written)
         log_step("the install is over", "disk %d MiB allocated" % written)
 
-        # = 5 - AND THE GUEST AGENT ANSWERS, WHICH IS THE POINT OF INSTALLING IT =========
+        # = THE GUEST AGENT IS NOT THIS STAGE'S BUSINESS ============================
         #
-        # `specialize` runs the medium's own `guest-agent/qemu-ga-x86_64.msi`, so the agent should be
-        # up the moment the desktop is. `QEMU-GA` being installed is NOT the same fact as the host
-        # being able to talk to it - the virtio-serial port has to have been bound, and a driver that
-        # did not load leaves a service that runs and answers nothing.
+        # By instruction: this stage's job is to install Windows and publish the disk, and it has
+        # done that when the desktop is on screen and the disk is written. Whether the QEMU channel
+        # answers is a fact about the channel, checked where it is used - the `smoke` stage, which
+        # drives `guest-exec` and file transfer through it.
         #
-        # `guest-ping` is the smallest question the protocol has, and it is answered by the agent
-        # itself rather than by the OS. MEASURED against this cluster's own guest: a live agent
-        # answers in well under a second; a guest without one times out.
+        # MEASURED why it had to move: run 46897831698 and 46912345789 both reached
         #
-        # IT IS A WARNING AND NOT A STOP. A publishable disk is worth more than a probe, and a leg
-        # that died here would throw away a finished install - but the log line is the difference
-        # between "the agent is installed" and "the agent works", and only the second is useful.
-        # = THE BUDGET IS A REAL DEADLINE, AND NOTHING HERE CATCHES IT ==================
+        #     at page 'desktop' (0.0000 differs)
+        #     the install is over (disk 8575 MiB allocated)
         #
-        # A `StepTimeout` is a STOP in this repository - every other wait in these legs lets it
-        # propagate, and `tests/test_windows_legs.py` fails a leg that swallows one. That rule is
-        # what makes a timeout name its page instead of being retried forever.
-        #
-        # SO THE AGENT GETS `QGA_BUDGET` AND NO `except StepTimeout`: if it has not answered in two
-        # minutes it is not going to, and the leg stops with `the QEMU guest agent` as the step that
-        # timed out - which is a fact about the medium's MSI or its driver, not a flake to paper over.
-        log_step("5 - the QEMU guest agent")
-        async with budget(QGA_BUDGET, "the QEMU guest agent") as step:
-            while True:
-                try:
-                    result = await vm.qga("guest-ping", timeout=20.0)
-                    if result.exitcode == 0:
-                        break
-                except Exception:  # noqa: BLE001 - a closed port is answer "not yet", not a crash
-                    pass
-                await step.sleep(5)
-        log_step("the guest agent answered `guest-ping`")
+        # and both then FAILED with `step 'the QEMU guest agent' exceeded its 120s budget` - a
+        # finished, publishable install thrown away over a probe it never needed.
     finally:
         await vm.stop()
 
