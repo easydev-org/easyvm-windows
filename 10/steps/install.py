@@ -181,6 +181,27 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
+        # = `-boot once=d`: THE FIRST BOOT IS THE DVD, EVERY LATER BOOT IS THE DISK =====
+        #
+        # MEASURED on run 46872317157 (windows-11 on the first medium that boots with no key): the
+        # install ran, the guest restarted, and it came BACK TO THE DVD -
+        #
+        #     [12:56:52] waiting for 'login' (0.9137 differs)
+        #                | screen said 'BdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00011"'
+        #     [13:02:04] waiting for 'login' (0.2964 differs)
+        #                | screen said 'Installing Windows 11 | Your PC will restart several times'
+        #
+        # - a second install from the beginning, and it would repeat forever. With the DVD at
+        # `bootindex=0` it wins every boot, including the ones Windows performs itself.
+        #
+        # THE ALTERNATIVE IS `disk=0`, AND IT IS WORSE: MEASURED on run 46621166655, an empty disk at
+        # bootindex=0 makes this OVMF stop on `Please select boot device:` and stay there, because it
+        # does not fall through to the next entry.
+        #
+        # `once=` IS QEMU'S OWN ANSWER TO EXACTLY THIS: the named device is used for ONE boot and the
+        # normal order resumes afterwards. So the DVD is first only while there is nothing installed,
+        # and every restart after that finds the disk.
+        "-boot", "once=d",
         "-device", "ide-cd,drive=media0,bootindex=0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media1" % answer,
         "-device", "usb-storage,bus=xhci.0,drive=media1,bootindex=2",
