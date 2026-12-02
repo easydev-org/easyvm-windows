@@ -92,21 +92,36 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # There is no page picture here: the published disk has whatever the install left it with,
         # and this stage does not claim to know it. What says "the guest is running" is that it has
         # stopped drawing the firmware's own output, which is a black-and-text frame.
-        log_step("wait for the guest to draw something that is not the firmware")
+        # = THE GUEST IS UP WHEN THE SCREEN IS NO LONGER THE FIRMWARE'S ===========
+        #
+        # MEASURED on run 46935785043, whose recording answered this better than the log did:
+        #
+        #     t=30    mean   0.44    the firmware
+        #     t=90    mean 139.39    the WINDOWS 11 DESKTOP (Recycle Bin, Edge, the taskbar, 6:13 PM)
+        #     t=450   mean 139.37    still the desktop
+        #     t=600   mean   0.00    the screen blanked
+        #
+        # and that run FAILED with `step 'the guest to start' exceeded its 900s budget`, because the
+        # test was OCR for words like "windows" or "sign in" - and a Windows desktop contains NEITHER.
+        # It draws `Recycle Bin`, `Microsoft Edge`, `Search`, a clock. So the page was there for
+        # fifteen minutes and the test read past it.
+        #
+        # THE BRIGHTNESS IS THE PROPERTY THAT SEPARATES THEM, and it is already measured elsewhere in
+        # this family: the desktop reads 139.4 where the firmware reads 0.4..1.2 and a blank screen
+        # reads 0.0. A drawn Windows session is a LIGHT screen; a firmware splash is a dark one.
+        log_step("wait for the guest's own screen")
         async with budget(BOOT_BUDGET, "the guest to start") as step:
             while True:
                 frame = await vm.screenshot()
-                text = (await asyncio.to_thread(frame.read_text)).strip().replace("\n", " ")
-                low = text.lower()
-                if any(k in low for k in ("windows", "sign in", "setup", "welcome", "user")):
-                    step.note("the guest is running Windows: %r" % text[:70])
+                import io
+                import numpy as np
+                from PIL import Image
+                a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+                mean = float(a.mean())
+                if mean > 60.0:
+                    step.note("the guest is drawing its own screen (mean %.1f)" % mean)
                     break
-                # = EVERY POLL PRINTS, WHICH THE FIRST VERSION DID NOT ================
-                #
-                # MEASURED on run 46935785043: this loop printed nothing for seven minutes because
-                # only the successful branch had a note. A wait that says nothing cannot be told
-                # from a hang, and that is the same fault this family fixed in the install legs.
-                step.note("waiting for the guest: screen said %r" % text[:70])
+                step.note("waiting for the guest: the screen is dark (mean %.1f)" % mean)
                 await step.sleep(10)
 
         log_step("the QEMU guest agent")
