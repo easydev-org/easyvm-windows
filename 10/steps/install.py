@@ -455,9 +455,23 @@ async def answer_the_firmware(step, vm) -> None:
             # The screen is still RECOGNISED, so the log names what the guest is doing, and the frame
             # is left alone. If a medium ever ships with the prompt again, this branch is where the
             # press would come back - and the comment above is the measurement that would justify it.
+            # = THIS LEG'S MEDIUM STILL ASKS, SO THIS LEG STILL ANSWERS ================
+            #
+            # `artifacts-publish.yml` EXCLUDES `iso-windows-10` from the no-prompt rebuild, for a
+            # measured reason: on the rebuilt image Setup took over 75 minutes to reach the desktop
+            # (run 46911228964) where the vendor image takes 833 s (run 143260562841). So this leg
+            # boots the VENDOR medium, and the vendor medium still waits for a key.
+            #
+            # MEASURED that it does not miss it: on every run that reached the prompt, this leg
+            # pressed in time -
+            #
+            #     [06:12:39] the firmware is asking for a key - pressed Return 1 of at most 6
+            #
+            # - which is exactly why this row was the right one to give up the rebuild for. windows-11
+            # and ltsc are the two that missed it and keep the rebuilt medium.
             if frame.png != last:
                 step.note("the firmware is showing its key prompt - nothing is pressed, the medium "
-                          "no longer needs an answer")
+                          "no longer asks")
                 last = frame.png
         elif await asyncio.to_thread(boot_menu_showing, frame):
             # = THE BOOT-DEVICE MENU: ENTER, AND NOTHING ELSE ============================
@@ -473,8 +487,10 @@ async def answer_the_firmware(step, vm) -> None:
             # handling was left behind. The two have to agree, and the bootindex is the one that
             # decides.)
             if frame.png != last:
-                step.note("the boot-device menu is up - nothing is pressed here either, and that IS "
-                          "a change from the runs that answered it")
+                # AND SO IS THE MENU: this leg's medium still prompts, so a missed prompt can still
+                # land here, and ENTER on the first row takes the DVD (the DVD is `bootindex=0` and
+                # also `once=d`). Nothing is gained by refusing to answer it.
+                step.note("the boot-device menu is up - nothing is pressed here either")
                 last = frame.png
         else:
             last = None               # left the prompt, so the next one is a new appearance
