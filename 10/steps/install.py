@@ -511,7 +511,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 answering.cancel()
 
         log_step("3 - the desktop (the OOBE in between is named stage by stage)")
-        async with budget(DESKTOP_BUDGET, "the desktop") as step:
+        # = THE DESKTOP'S BUDGET MUST COVER THE INSTALL, BECAUSE THE PAGE ABOVE IT IS NOT "DONE" ==
+        #
+        # MEASURED on run 46854047232 (windows-10, the first leg to boot a rebuilt no-prompt medium):
+        #
+        #     [10:02:53] waiting for 'setup' (0.0000 differs) | screen said 'Setup Is starting'
+        #     [10:02:53] at page 'setup' (0.0000 differs)
+        #     [10:02:53] === 3 - the desktop
+        #     [10:10:40] ... screen said 'Collecting information | Installing Windows'
+        #     ::error::step 'the desktop' exceeded its 900s budget (last seen 0.9985 differs)
+        #
+        # The `setup` page's identity is the deep purple band across the top - and `Setup Is starting`,
+        # `Collecting information`, `Installing Windows` and `Getting files ready` ALL draw that same
+        # band. So the wait matched the FIRST of them, which is the moment Setup begins, and the
+        # desktop's own budget then started while Windows still had a whole install and an OOBE to go.
+        #
+        # The `setup` wait still earns its place: it is what proves the medium booted and Setup
+        # started at all. But the step AFTER it inherits the rest of the install's time, so its budget
+        # is the two together rather than the desktop's share alone.
+        async with budget(SETUP_BUDGET + DESKTOP_BUDGET, "the desktop") as step:
             naming = asyncio.create_task(name_oobe_stages(step, vm))
             try:
                 await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
