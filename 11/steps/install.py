@@ -244,7 +244,39 @@ def progress_page_showing(frame) -> bool:
     import io
     import numpy as np
     from PIL import Image
-    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+    img = Image.open(io.BytesIO(frame.png))
+    a = np.asarray(img.convert("L"), dtype=np.uint8)
+    rgb = np.asarray(img.convert("RGB"), dtype=np.int16)
+
+    # = WINDOWS 11 HAS TWO PROGRESS PAGES, AND THE DARK TEST ONLY KNEW ONE ==========
+    #
+    # MEASURED on run 46863471248 (the first leg on a correctly rebuilt medium): the guest drew
+    #
+    #     Installing Windows 11
+    #     Your PC will restart several times. This might take a while.
+    #     35% complete
+    #
+    # on a BLUE full-screen page - L mean 71.56, RGB (0.8, 90.5, 157.3) - and sat on it for the whole
+    # 2400 s budget while this test asked for `0.3 <= mean <= 2.0`. It never matched, the leg timed
+    # out, and the log said only `not the progress page yet`.
+    #
+    # The DARK page the measurement above documents is real too - run 32c5b98's recording is 419
+    # frames of it at mean 0.67 - so both exist and both must be accepted.
+    #
+    # THE BLUE PAGE IS IDENTIFIED BY ITS COLOUR, NOT ITS BRIGHTNESS. MEASURED over every page this
+    # family draws:
+    #
+    #     Installing Windows 11 (blue)   L 71.56   B-R 156.5
+    #     Please wait (light blue)       L 60.93   B-R  47.6
+    #     TianoCore splash               L  1.67   B-R   0.0
+    #     desktop                       L 139.40   B-R   ~0
+    #
+    # so `B - R >= 100` separates the progress page from every other page including the one that is
+    # merely blue-ish. The dark test stays for the dark page.
+    is_blue_progress = (float(rgb[:, :, 2].mean() - rgb[:, :, 0].mean()) >= 100.0
+                        and 40.0 <= float(a.mean()) <= 110.0)
+    if is_blue_progress:
+        return True
     if not (INSTALLING_MEAN_MIN <= float(a.mean()) <= INSTALLING_MEAN_MAX):
         return False
     rows = np.where((a > 90).any(axis=1))[0]
