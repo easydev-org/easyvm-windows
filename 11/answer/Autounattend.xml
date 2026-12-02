@@ -275,6 +275,42 @@ __LABCONFIG__
           <Path>bcdedit.exe /timeout 0</Path>
           <Description>Do not wait at the boot menu</Description>
         </RunSynchronousCommand>
+
+        <!-- = THE QEMU GUEST AGENT, INSTALLED DURING THE INSTALL, NOT AFTER IT ====
+             WHY IT BELONGS HERE: `specialize` runs as SYSTEM before the first logon, so
+             the agent is up the moment the guest is - no human, no second boot, and no
+             dependency on the walkthrough finding a desktop and typing into it.
+
+             BOTH HALVES ARE NEEDED AND THEY ARE DIFFERENT THINGS:
+               vioserial is the DRIVER for QEMU's virtio-serial port. Without it the
+               agent installs and then sits there with no port to talk to.
+               qemu-ga-x86_64.msi is the agent itself.
+
+             THE DRIVE LETTER IS NOT KNOWN AND MUST NOT BE ASSUMED. The virtio-win
+             medium is attached as a second CD and Windows assigns its letter from the
+             partition layout, which differs between a disk with a recovery partition
+             and one without. So the drive is found BY ITS VOLUME LABEL - `virtio-win`,
+             measured out of the published ISO - by walking A..Z for a file that only
+             that medium carries. `if exist <letter>:\guest-agent\...` is the standard
+             way and it costs one loop over 26 letters.
+
+             `pnputil /add-driver ... /install` rather than `dpinst`: pnputil ships with
+             Windows and dpinst is a redistributable that may not be on the medium.
+
+             NOTHING HERE FAILS THE INSTALL IF THE MEDIUM IS ABSENT - a `for` loop that
+             finds nothing simply ends, and the leg then behaves exactly as it does
+             today. That is deliberate: this is an improvement to the guest, and an
+             improvement must not be able to break a working install. -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
+          <Path>cmd.exe /c set Q=&amp;for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if not defined Q if exist %d:\guest-agent\qemu-ga-x86_64.msi set Q=%d&amp;for %v in (w11 w10 2k19 2k16) do @if not defined D if exist %d:\vioserial\%v\amd64\vioser.inf set D=1&amp;pnputil.exe /add-driver %d:\vioserial\%v\amd64\vioser.inf /install</Path>
+          <Description>Install the virtio-serial driver the agent needs</Description>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>7</Order>
+          <Path>cmd.exe /c set Q=&amp;for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if not defined Q if exist %d:\guest-agent\qemu-ga-x86_64.msi set Q=%d&amp;msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart</Path>
+          <Description>Install the QEMU guest agent from the virtio-win medium</Description>
+        </RunSynchronousCommand>
       </RunSynchronous>
     </component>
   </settings>

@@ -196,6 +196,65 @@ jobs:
                    "${{ matrix.artifact.size }}")
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
+      - name: remove the `Press any key` wait from a Windows medium
+        # = THE ONE RACE IN THE WINDOWS LEGS, REMOVED AT THE SOURCE ==================
+        #
+        # `bootfix.bin` prints `Press any key to boot from CD or DVD` and waits a few seconds for a
+        # key. A leg that misses that window does not boot the DVD: the firmware falls through to
+        #
+        #     Please select boot device:
+        #     UEFI QEMU DVD-ROM QM00011
+        #
+        # and stays on it. MEASURED, and the reason this step exists:
+        #
+        #     run 32c5b98  pressed the key in time   PASSED in 1653 s
+        #     run 46829465846  missed it            2400 s on the boot-device menu, then
+        #                                           `failed to start Boot0002 ...: Time out`
+        #
+        # SAME CODE, SAME ISO, SAME QEMU ARGUMENTS - a window that is sometimes missed, which is the
+        # one kind of failure no amount of retrying makes reliable. All three windows legs depend on
+        # it: 10 and ltsc pressed the key in time on their successful runs, and ltsc needed TWO
+        # presses eight minutes apart, i.e. it was on the edge as well.
+        #
+        # So the prompt is removed from the medium rather than raced. Both boot paths have one and
+        # they live in different places - `/boot/bootfix.bin` for BIOS, and a copy INSIDE the FAT
+        # image `/efi/microsoft/boot/efisys.bin` for UEFI - which is why the tool edits the image and
+        # not just the tree. See `scripts/strip-anykey.py`.
+        #
+        # IT ONLY TOUCHES A WINDOWS MEDIUM: `group == 'windows'` is what marks the three ISO rows, and
+        # the same job also mirrors virtio-win and the macOS recovery images, none of which has a
+        # `Press any key` prompt to remove.
+        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows'
+        run: |
+          set -eu
+          src="${{ steps.fetch.outputs.path }}"
+          case "$src" in
+            *.iso) ;;
+            *) echo "::error::the pulled asset is not an ISO: $src"; exit 1 ;;
+          esac
+          # THE TOOLS ARE INSTALLED HERE, IN THIS STEP, because `publish` installs none: the `answer`
+          # job is the one that has `xorriso` and it runs later.
+          #
+          # `genisoimage` IS THE POINT, AND `xorriso` WOULD NOT DO: the medium's file system is UDF,
+          # and libisofs writes ISO9660/Joliet/RockRidge but NOT UDF - a medium rebuilt with xorriso
+          # loses the layer Windows actually lives in. `genisoimage -udf` keeps it. `7z` reads that
+          # layer in the first place. Both are installed rather than assumed present.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full genisoimage xorriso
+          # THE TOOL LEAVES THE ORIGINAL ALONE AND WRITES A SIBLING, so a failure here cannot destroy
+          # the download that took ten minutes.
+          out="${src%.iso}-noanykey.iso"
+          python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out"
+          # AND THE RESULT IS READ BACK, not assumed: a rebuilt ISO whose El Torito record is gone is
+          # a disc no firmware boots, and it would fail at the FIRST stage instead of here.
+          echo "=== the rebuilt medium's boot records ==="
+          xorriso -indev "$out" -report_el_torito as_mkisofs | grep -E '^-b|^-e ' || {
+            echo "::error::$out has no El Torito boot image - it would not boot at all"
+            exit 1
+          }
+          mv -f "$out" "$src"
+          echo "path=$src" >> "$GITHUB_OUTPUT"
+
       - name: pack into a tar
         if: steps.wanted.outputs.wanted == 'yes'
         # EVERY PUBLISHED ASSET IS ONE TAR, AND THIS IS WHERE THAT STARTS.
