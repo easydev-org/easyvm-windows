@@ -245,13 +245,13 @@ jobs:
           # the download that took ten minutes.
           out="${src%.iso}-noanykey.iso"
           python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out"
-          # AND THE RESULT IS READ BACK, not assumed: a rebuilt ISO whose El Torito record is gone is
-          # a disc no firmware boots, and it would fail at the FIRST stage instead of here.
+          # THE RESULT IS READ BACK, NOT ASSUMED. The tool already refuses a rebuild that lost a boot
+          # entry; this repeats the check on the file that will actually be pushed, because a medium
+          # that does not boot fails at the FIRST STAGE of a leg rather than here.
           echo "=== the rebuilt medium's boot records ==="
-          xorriso -indev "$out" -report_el_torito as_mkisofs | grep -E '^-b|^-e ' || {
-            echo "::error::$out has no El Torito boot image - it would not boot at all"
-            exit 1
-          }
+          xorriso -return_with FATAL 32 -indev "$out" -report_el_torito plain | tee /tmp/torito.txt
+          grep -q " BIOS " /tmp/torito.txt || { echo "::error::$out lost its BIOS boot entry"; exit 1; }
+          grep -q " UEFI " /tmp/torito.txt || { echo "::error::$out lost its UEFI boot entry"; exit 1; }
           mv -f "$out" "$src"
           echo "path=$src" >> "$GITHUB_OUTPUT"
 

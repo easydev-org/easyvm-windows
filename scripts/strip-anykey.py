@@ -94,9 +94,16 @@ def check_files(root):
                     found[want] = rel
     missing = [w for w in (EFISYS, EFISYS_NOPROMPT, ETFSBOOT) if w not in found]
     if missing:
-        raise SystemExit(
-            "the medium does not carry %s - a no-prompt image cannot be made from it"
-            % ", ".join(missing))
+        # = A MEDIUM WITHOUT THESE IS NOT A WINDOWS INSTALLATION MEDIUM =================
+        #
+        # MEASURED: `iso-virtio-win` is published by the same `group: windows` matrix row as the three
+        # installation ISOs, and it has no `efisys*` and no `etfsboot.com` - it is a driver disc.
+        # Failing on it would break a publish that has nothing to do with this tool, so the absence of
+        # these three files is reported as "nothing to do" and the caller republishes the medium
+        # untouched. A WINDOWS medium that HAS them and still cannot be rebuilt returns non-zero, which
+        # is the case that must be loud.
+        print("  not an installation medium: missing %s - leaving it unchanged" % ", ".join(missing))
+        return None
     return found
 
 
@@ -180,6 +187,11 @@ def main():
     try:
         unpack(args.iso, root)
         got = check_files(root)
+        if got is None:
+            # NOT AN INSTALLATION MEDIUM: copy it through so the caller always has an output file.
+            print("  copying the medium unchanged -> %s" % args.out)
+            shutil.copyfile(args.iso, args.out)
+            return
         print("  found: %s" % ", ".join("%s -> %s" % (k, v) for k, v in got.items()))
         rebuild(root, args.out, got)
         verify(args.out)
