@@ -484,17 +484,34 @@ jobs:
             iso-virtio-win virtio-win.tar
           echo "=== the archive is $(stat -c %s virtio-win.tar) bytes"
           before=$(mktemp); ls -1 . > "$before"
-          tar -xf virtio-win.tar
-          rm -f virtio-win.tar
+          # THE PUBLISHED ARTIFACT MAY ALREADY BE THE ISO RATHER THAN A TAR AROUND IT. MEASURED
+          # 2026-12-02: `iso-virtio-win` on ghcr is 877373440 bytes whose first non-zero byte is at
+          # offset 32768 and spells `CD001` - i.e. a bare ISO9660 medium - and `tar -xf` on it exits 0
+          # having extracted NOTHING. The job then reported
+          #
+          #	::error::iso-virtio-win unpacked to 0 new entries, not one:
+          #
+          # and every `answer` row that read it aborted. `tar` treats a file whose header it cannot
+          # recognise as an empty archive, so the exit status says success. THE TEST IS THE ENTRY
+          # COUNT, NOT THE EXIT STATUS: zero new entries means the pulled file WAS the medium.
+          tar -xf virtio-win.tar || true
           added=$(ls -1 | grep -vxF -f "$before" | head -2)
           n=$(printf '%s\n' "$added" | grep -c . || true)
-          [ "$n" = "1" ] || {
-            echo "::error::iso-virtio-win unpacked to $n new entries, not one:"
-            printf '  %s\n' $added
-            exit 1
-          }
-          mv "$added" virtio-win.iso
+          if [ "$n" = "0" ]; then
+            # It was already the ISO. `pull-artifact.sh` only writes `virtio-win.tar` after the
+            # download completes, so the bytes are whole.
+            echo "  the pulled file is the ISO itself, not a tar around it"
+            mv virtio-win.tar virtio-win.iso 2>/dev/null || true
+          else
+            [ "$n" = "1" ] || {
+              echo "::error::iso-virtio-win unpacked to $n new entries, not one:"
+              printf '  %s\n' $added
+              exit 1
+            }
+            mv "$added" virtio-win.iso
+          fi
           rm -f "$before"
+          [ -f virtio-win.iso ] || { echo "::error::no virtio-win.iso after unpacking iso-virtio-win"; exit 1; }
           ls -l virtio-win.iso
           # THE VOLUME ID IS THE CHEAPEST PROOF THAT THIS IS A MEDIUM AND NOT AN ARCHIVE. The
           # virtio-win ISO's own label is `virtio-win`; an ISO9660 primary volume descriptor puts it
