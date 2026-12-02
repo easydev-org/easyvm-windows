@@ -183,7 +183,24 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media0" % iso,
-        # = `-boot once=d`: THE FIRST BOOT IS THE DVD, EVERY LATER BOOT IS THE DISK =====
+        # = `-boot order=c,once=d`: THE FIRST BOOT IS THE DVD, EVERY LATER ONE IS THE DISK =
+        #
+        # `bootindex` HAD TO GO, AND THAT IS THE POINT OF THIS CHANGE. MEASURED: QEMU sorts devices
+        # that carry a `bootindex` by it and consults `-boot` only for the rest - so `-boot once=d`
+        # was silently ignored while `ide-cd` carried `bootindex=0`, and every restart went back to
+        # the DVD. That is exactly what run 46872317157 showed:
+        #
+        #     [12:56:52] waiting for 'login' (0.9137 differs)
+        #                | screen said 'BdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00011"'
+        #     [13:02:04] waiting for 'login' (0.2964 differs)
+        #                | screen said 'Installing Windows 11 | Your PC will restart several times'
+        #
+        # an install that began again from zero after Windows restarted itself.
+        #
+        # `order=c` SAYS THE DISK IS THE NORMAL BOOT TARGET, which is what must be true from the
+        # second boot onwards; `once=d` says the FIRST one comes from the DVD, which is what must be
+        # true when the disk is still empty. Those two together are the whole requirement, and no
+        # `bootindex` may remain or they are both overridden.
         #
         # MEASURED on run 46872317157 (windows-11 on the first medium that boots with no key): the
         # install ran, the guest restarted, and it came BACK TO THE DVD -
@@ -203,14 +220,14 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         # `once=` IS QEMU'S OWN ANSWER TO EXACTLY THIS: the named device is used for ONE boot and the
         # normal order resumes afterwards. So the DVD is first only while there is nothing installed,
         # and every restart after that finds the disk.
-        "-boot", "once=d",
-        "-device", "ide-cd,drive=media0,bootindex=0",
+        "-boot", "order=c,once=d",
+        "-device", "ide-cd,drive=media0",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media1" % answer,
-        "-device", "usb-storage,bus=xhci.0,drive=media1,bootindex=2",
+        "-device", "usb-storage,bus=xhci.0,drive=media1",
         "-drive", "file=%s,if=none,format=raw,id=target" % disk,
-        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-device", "virtio-blk-pci,drive=target",
         "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=media2" % virtio,
-        "-device", "usb-storage,bus=xhci.0,drive=media2,bootindex=3",
+        "-device", "usb-storage,bus=xhci.0,drive=media2",
         "-audiodev", "none,id=snd0",
         "-device", "ich9-intel-hda",
         "-device", "hda-duplex,audiodev=snd0",
