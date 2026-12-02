@@ -544,20 +544,32 @@ jobs:
             "${{ matrix.answer.medium }}" medium.tar
           echo "=== the archive is $(stat -c %s medium.tar) bytes"
           before=$(mktemp); ls -1 . > "$before"
-          tar -xf medium.tar
-          rm -f medium.tar
-          # THE ONE FILE THE ARCHIVE ADDED IS THE ISO. Named from the listing rather than assumed,
-          # because the member is whatever the publisher called it before packing - `iso-windows-10` for
-          # this row - and the job needs one stable name afterwards.
+          # SAME AS THE virtio-win STEP: THE PUBLISHED TAG MAY BE THE ISO ITSELF. MEASURED
+          # 2026-12-02 (run 46982381559, the win10 answer row): `iso-windows-10` is a bare ISO and
+          # `tar -xf` on it exits 0 having extracted NOTHING, so the guard below fired with
+          #
+          #	::error::iso-windows-10 unpacked to 0 new entries, not one:
+          #
+          # while `iso-win11iot-ltsc` in the same run still held a tar and published fine. The tags
+          # are being migrated one row at a time, so this step must read BOTH shapes: zero entries
+          # means the pulled file WAS the medium.
+          tar -xf medium.tar || true
           added=$(ls -1 | grep -vxF -f "$before" | head -2)
           n=$(printf '%s\n' "$added" | grep -c . || true)
-          [ "$n" = "1" ] || {
-            echo "::error::${{ matrix.answer.medium }} unpacked to $n new entries, not one:"
-            printf '  %s\n' $added
-            exit 1
-          }
-          mv "$added" windows.iso
+          if [ "$n" = "0" ]; then
+            echo "  the pulled file is the ISO itself, not a tar around it"
+            mv medium.tar windows.iso
+          else
+            [ "$n" = "1" ] || {
+              echo "::error::${{ matrix.answer.medium }} unpacked to $n new entries, not one:"
+              printf '  %s\n' $added
+              exit 1
+            }
+            mv "$added" windows.iso
+            rm -f medium.tar
+          fi
           rm -f "$before"
+          [ -f windows.iso ] || { echo "::error::no windows.iso after unpacking ${{ matrix.answer.medium }}"; exit 1; }
           ls -l windows.iso
           echo "=== volume id: $(dd if=windows.iso bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
 
