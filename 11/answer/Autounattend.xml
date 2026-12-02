@@ -303,12 +303,12 @@ __LABCONFIG__
              improvement must not be able to break a working install. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>6</Order>
-          <Path>cmd.exe /c set Q=&amp;for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if not defined Q if exist %d:\guest-agent\qemu-ga-x86_64.msi set Q=%d&amp;for %v in (w11 w10 2k19 2k16) do @if not defined D if exist %d:\vioserial\%v\amd64\vioser.inf set D=1&amp;pnputil.exe /add-driver %d:\vioserial\%v\amd64\vioser.inf /install</Path>
+          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vioserial pnputil.exe /add-driver %d:\vioserial /subdirs /install</Path>
           <Description>Install the virtio-serial driver the agent needs</Description>
         </RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add">
           <Order>7</Order>
-          <Path>cmd.exe /c set Q=&amp;for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if not defined Q if exist %d:\guest-agent\qemu-ga-x86_64.msi set Q=%d&amp;msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart</Path>
+          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart</Path>
           <Description>Install the QEMU guest agent from the virtio-win medium</Description>
         </RunSynchronousCommand>
       </RunSynchronous>
