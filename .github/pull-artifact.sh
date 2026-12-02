@@ -56,8 +56,16 @@ manifest=$(curl -fsS --retry 3 --max-time 120 \
     exit 1
 }
 
-digest=$(printf '%s' "$manifest" | sed -n 's/.*"digest":"\(sha256:[a-f0-9]*\)".*/\1/p' | head -1)
-size=$(printf '%s' "$manifest" | sed -n 's/.*"size":\([0-9]*\).*/\1/p' | head -1)
+# WHITESPACE AFTER THE COLON IS THE REGISTRY'S, NOT OURS. MEASURED 2026-12-02: ghcr began rendering
+# layers as `"digest": "sha256:..."` (a space) where it had always written `"digest":"sha256:..."`.
+# The patterns below used to require the no-space form, so every pull answered
+#
+#	::error::the manifest for <tag> has no digest or size
+#
+# on a manifest that plainly had both - which silently broke EVERY answer-CD rebuild while the ISOs
+# themselves still published. The `[[:space:]]*` is what makes the reader independent of that choice.
+digest=$(printf '%s' "$manifest" | sed -n 's/.*"digest":[[:space:]]*"\(sha256:[a-f0-9]*\)".*/\1/p' | head -1)
+size=$(printf '%s' "$manifest" | sed -n 's/.*"size":[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
 [ -n "$digest" ] && [ -n "$size" ] || {
     echo "::error::the manifest for $tag has no digest or size"
     exit 1
