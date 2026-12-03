@@ -229,31 +229,32 @@ def verify(out):
 SETUP_COMPLETE = r"""@echo off
 setlocal
 set LOG=C:\Windows\Temp\easyvm-agent.log
+set DEST=C:\Windows\Temp\easyvm
+set BASE=http://172.30.0.1:8080/shared
 echo === SetupComplete.cmd %DATE% %TIME% >> "%LOG%"
 
-REM = THE HOST SHARE CARRIES THE AGENT AND THE DAEMON'S ADDRESS ==================
-set BASE=http://172.30.0.1:8080/shared
-set DEST=C:\ProgramData\easyvm
+REM = C:\Windows\Temp, NOT C:\ProgramData =========================================
+REM MEASURED (run 47118999662, read back from the published disk's
+REM C:\Windows\Temp\easyvm-agent.log):
+REM     Access is denied.
+REM     download FAILED
+REM `mkdir C:\ProgramData\easyvm` succeeded and `certutil` could not write into it: SetupComplete
+REM runs as SYSTEM, and the fresh ProgramData tree has an ACL that refuses that write while Setup is
+REM still finishing. C:\Windows\Temp is SYSTEM's own directory and needs nothing.
+REM
+REM It also does not matter that Temp is cleaned eventually: the task copies nothing back, and the
+REM binary is re-downloadable from the share on any boot.
 if not exist "%DEST%" mkdir "%DEST%"
 
 certutil.exe -urlcache -f -split "%BASE%/easyvm-agent-windows-amd64.exe" "%DEST%\easyvm-agent.exe" >> "%LOG%" 2>&1
-if exist "%DEST%\easyvm-agent.exe" (
-  echo downloaded >> "%LOG%"
-) else (
-  echo download FAILED >> "%LOG%"
-)
+if exist "%DEST%\easyvm-agent.exe" (echo downloaded >> "%LOG%") else (echo download FAILED >> "%LOG%")
 
-REM = FIREWALL OFF: this guest exists to be driven from the host, and the agent listens on a port
-REM it must accept from 172.30.0.1.
 netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1
 
-REM = AN AtStartup SYSTEM TASK, NOT A SERVICE: easyvm-agent has no Windows service-control handler,
-REM so `sc create` answers 1053. schtasks runs it in session 0 on every boot with no login.
 schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
 schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
 echo === done %DATE% %TIME% >> "%LOG%"
 
-REM = AND REPORT BACK, because a guest with no agent cannot be asked why ==========
 powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri '%BASE%/guest-setupcomplete.log' -InFile '%LOG%' -TimeoutSec 20 | Out-Null } catch { }"
 endlocal
 """
