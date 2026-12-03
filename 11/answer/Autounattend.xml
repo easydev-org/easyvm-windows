@@ -395,12 +395,12 @@ __LABCONFIG__
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
           <Description>Download the easyvm-agent from the host share</Description>
-          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d='C:\ProgramData\easyvm'; New-Item -ItemType Directory -Force -Path $d | Out-Null; certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe C:\ProgramData\easyvm\easyvm-agent.exe; New-Item -ItemType File -Force -Path C:\ProgramData\easyvm\download.ok | Out-Null"</CommandLine>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log='C:\ProgramData\easyvm-setup.txt'; New-Item -ItemType Directory -Force -Path C:\ProgramData\easyvm | Out-Null; '--- download ---' | Out-File $log; certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe C:\ProgramData\easyvm\easyvm-agent.exe 2&gt;&amp;1 | Out-File -Append $log; (Get-Item C:\ProgramData\easyvm\easyvm-agent.exe -ErrorAction SilentlyContinue).Length | Out-File -Append $log; '--- report ---' | Out-File -Append $log; try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://172.30.0.1:8080/shared/guest-download.log -InFile $log -TimeoutSec 30 | Out-Null } catch { }"</CommandLine>
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
           <Order>2</Order>
           <Description>Turn the guest firewall off, then register and start the agent task</Description>
-          <CommandLine>cmd.exe /c netsh.exe advfirewall set allprofiles state off &amp; schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &amp; schtasks.exe /run /tn EasyVMAgent</CommandLine>
+          <CommandLine>cmd.exe /c netsh.exe advfirewall set allprofiles state off &amp; schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &gt;&gt; C:\ProgramData\easyvm-setup.txt 2&gt;&amp;1 &amp; schtasks.exe /run /tn EasyVMAgent &gt;&gt; C:\ProgramData\easyvm-setup.txt 2&gt;&amp;1 &amp; powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://172.30.0.1:8080/shared/guest-task.log -InFile C:\ProgramData\easyvm-setup.txt -TimeoutSec 30 | Out-Null } catch { }"</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

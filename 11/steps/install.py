@@ -676,6 +676,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # IT RUNS AT THE DESKTOP, WHICH IS WHEN FirstLogonCommands RUN. If the answer file's steps are
         # wrong, this says so while the guest is still alive rather than in a smoke twenty minutes
         # later with only a timeout.
+        # = READ WHAT THE GUEST REPORTED BACK INTO THE SHARE =================
+        #
+        # FirstLogonCommands COPY the agent, then POST their own log to
+        # /shared/guest-download.log and /shared/guest-task.log. Those files are the only view
+        # inside a guest this leg has: it has no sshd and no qga, and the agent is precisely what
+        # may have failed. Printing them here turns "the agent did not answer" into the reason.
+        for _name in ("guest-download.log", "guest-task.log"):
+            try:
+                _r = await vm.agent("/healthz", timeout=5.0)  # warm; ignored
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                import urllib.request as _ur
+                _url = "http://daemon:8080/shared/" + _name
+                with _ur.urlopen(_url, timeout=10) as _f:
+                    _txt = _f.read().decode("utf-8", "replace").strip()
+                log_step("guest reported (%s)" % _name, _txt[:1200] if _txt else "(empty)")
+            except Exception as _e:  # noqa: BLE001 - a missing report is a fact too
+                log_step("no report at %s" % _name, str(_e)[:200])
+
         log_step("checking the guest agent the answer file installed")
         try:
             # RETRIED FOR 90s, NOT ONE TRY: the desktop appears and FirstLogonCommands run in the
