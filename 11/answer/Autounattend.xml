@@ -395,7 +395,7 @@ __LABCONFIG__
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
           <Description>Download the easyvm-agent from the host share</Description>
-          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d='C:\ProgramData\easyvm'; New-Item -ItemType Directory -Force -Path $d | Out-Null; certutil.exe -urlcache -f -split 'http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe' \"$d\easyvm-agent.exe\""</CommandLine>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d='C:\ProgramData\easyvm'; New-Item -ItemType Directory -Force -Path $d | Out-Null; certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe C:\ProgramData\easyvm\easyvm-agent.exe; New-Item -ItemType File -Force -Path C:\ProgramData\easyvm\download.ok | Out-Null"</CommandLine>
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
           <Order>2</Order>
