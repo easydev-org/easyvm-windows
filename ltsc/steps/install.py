@@ -688,24 +688,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         log_step("checking the guest agent the answer file installed")
         try:
-            # RETRIED FOR 90s, NOT ONE TRY: the desktop appears and FirstLogonCommands run in the
-            # seconds AFTER it, so a single 20 s probe can catch the guest before its answer file has
-            # even opened the port. MEASURED on run 47057003550: the probe fired at 07:38:34 and the
-            # install was declared over at 07:38:34 - the same second.
+            # OVER THE VIRTIO-SERIAL PORT, which is the transport now: no TCP port exists, and the
+            # daemon's `qga` command tries easyvm-agent's own protocol first and qemu-guest-agent's
+            # second. RETRIED FOR 90s - the desktop appears and SetupComplete's task starts in the
+            # seconds after it, so a single probe can arrive before the agent is listening.
             reply = None
             for _try in range(18):
                 try:
-                    reply = await vm.agent("/healthz", timeout=10.0)
-                    if reply.status == 200:
+                    reply = await vm.qga("ping", timeout=10.0)
+                    if reply.status == 0:
                         break
                 except Exception:  # noqa: BLE001
                     reply = None
                 await asyncio.sleep(5)
-            log_step("agent /healthz", "HTTP %r %r" % (getattr(reply, "status", None),
-                                                      (getattr(reply, "output", "") or "")[:160]))
-            if reply is not None and reply.status == 200:
-                ex = await vm.agent("/exec", body={"sh": "ver", "timeout": 30}, timeout=60.0)
-                log_step("agent /exec ver", "HTTP %d %r" % (ex.status, (ex.output or "")[:200]))
+            log_step("agent ping", "%r %r" % (getattr(reply, "status", None),
+                                              (getattr(reply, "output", "") or "")[:160]))
+            if reply is not None and reply.status == 0:
+                ex = await vm.qga("exec ver", timeout=60.0)
+                log_step("agent exec ver", "%d %r" % (ex.status, (ex.output or "")[:200]))
         except Exception as _e:  # noqa: BLE001 - the publish decision is separate, see above
             log_step("the agent did not answer (the disk is still publishable)", str(_e)[:300])
 
