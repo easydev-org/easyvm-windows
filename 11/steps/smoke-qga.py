@@ -103,6 +103,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 step.note("waiting for the guest: the screen is dark (mean %.1f)" % mean)
                 await step.sleep(10)
 
+        # = IF THE AGENT DOES NOT ANSWER, SAY WHY =================================
+        #
+        # SetupComplete.cmd POSTs its own log to /shared/guest-setupcomplete.log, and that file names
+        # the failing line (a refused download, a task that would not register) - which is the
+        # difference between a 3-minute timeout and a diagnosis. Read it BEFORE the wait, and again
+        # after a failure, because SetupComplete runs during the install and the file is already
+        # there by the time this stage boots.
+        import urllib.request as _ur
+        for _name in ("guest-setupcomplete.log",):
+            try:
+                with _ur.urlopen("http://daemon:8080/shared/" + _name, timeout=10) as _f:
+                    _txt = _f.read().decode("utf-8", "replace").strip()
+                log_step("the guest's SetupComplete log", _txt[:1500] if _txt else "(empty)")
+            except Exception as _e:  # noqa: BLE001
+                log_step("no SetupComplete log at the share", str(_e)[:200])
+
         log_step("the easyvm-agent")
         async with budget(AGENT_BUDGET, "the easyvm-agent") as step:
             while True:
