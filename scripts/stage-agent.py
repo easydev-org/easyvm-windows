@@ -39,7 +39,7 @@ import urllib.request
 # booted into a guest.
 AGENT_REPO = "easydev-org/easyvm-windows"
 AGENT_TAG = "easyvm-agent-windows"
-AGENT_SHA = "53db1e25c8722dcbfb7d37d6137631bbb542612f0b4d0431f2b1d4cf3ae0c335"
+AGENT_SHA = "92f95dfd53894893460cdf2262f4dd2e805ff78d8f7fea6095f3753628296dfb"
 AGENT_NAME = "easyvm-agent-windows-amd64.exe"
 
 
