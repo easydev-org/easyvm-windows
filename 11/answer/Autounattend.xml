@@ -275,50 +275,6 @@ __LABCONFIG__
           <Path>bcdedit.exe /timeout 0</Path>
           <Description>Do not wait at the boot menu</Description>
         </RunSynchronousCommand>
-
-        <!-- = THE QEMU GUEST AGENT, INSTALLED DURING THE INSTALL, NOT AFTER IT ====
-             WHY IT BELONGS HERE: `specialize` runs as SYSTEM before the first logon, so
-             the agent is up the moment the guest is - no human, no second boot, and no
-             dependency on the walkthrough finding a desktop and typing into it.
-
-             BOTH HALVES ARE NEEDED AND THEY ARE DIFFERENT THINGS:
-               vioserial is the DRIVER for QEMU's virtio-serial port. Without it the
-               agent installs and then sits there with no port to talk to.
-               qemu-ga-x86_64.msi is the agent itself.
-
-             THE DRIVE LETTER IS NOT KNOWN AND MUST NOT BE ASSUMED. The virtio-win
-             medium is attached as a second CD and Windows assigns its letter from the
-             partition layout, which differs between a disk with a recovery partition
-             and one without. So the drive is found BY ITS VOLUME LABEL - `virtio-win`,
-             measured out of the published ISO - by walking A..Z for a file that only
-             that medium carries. `if exist <letter>:\guest-agent\...` is the standard
-             way and it costs one loop over 26 letters.
-
-             `pnputil /add-driver ... /install` rather than `dpinst`: pnputil ships with
-             Windows and dpinst is a redistributable that may not be on the medium.
-
-             NOTHING HERE FAILS THE INSTALL IF THE MEDIUM IS ABSENT - a `for` loop that
-             finds nothing simply ends, and the leg then behaves exactly as it does
-             today. That is deliberate: this is an improvement to the guest, and an
-             improvement must not be able to break a working install. -->
-        <!-- = ONE DETACHED CHAIN: DRIVER, AGENT, SERVICE =====================================
-             THE FIVE STEPS OF ORDERS 6-10 ARE ONE `start "" /b` LINE, AND THAT IS THE FIX FOR A
-             MEASURED 33-MINUTE STALL. A `RunSynchronousCommand` is SYNCHRONOUS: specialize waits for
-             it, and a probe of a drive letter with no media ready blocks until Windows gives up on
-             the volume. MEASURED on run 47003615782: windows-10 sat on 'Getting ready' for 33 minutes,
-             against 21 for the same leg with no QGA commands at all.
-        
-             `start /b` RETURNS IMMEDIATELY AND THE CHAIN STILL RUNS IN ORDER, because the ordering is
-             the `&` chain inside it rather than five separate steps. So the service is configured and
-             started AFTER its MSI, which is the one property that made splitting them unsafe.
-        
-             FOUR DRIVE LETTERS: the guest has a fixed disk (C:) and two USB CD-ROMs, so the media are
-             D: and E:; F: and G: are headroom. Twenty-three letters cost the 33 minutes above. -->
-        <RunSynchronousCommand wcm:action="add">
-          <Order>6</Order>
-          <Path>cmd.exe /c start "" /b cmd.exe /c (for %d in (D E F G) do @if exist %d:\vioserial\w10\amd64\vioser.inf (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial\w10\amd64\vioser.inf /install) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; for %d in (D E F G) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi (echo found the agent MSI on %d: &amp; msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart /l*v C:\Windows\Temp\qga-msi.log) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe config QEMU-GA start= auto &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe start QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe query QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1)</Path>
-          <Description>Install the virtio-serial driver and the guest agent, then start the agent</Description>
-        </RunSynchronousCommand>
       </RunSynchronous>
     </component>
   </settings>
