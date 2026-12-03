@@ -303,7 +303,7 @@ __LABCONFIG__
              improvement must not be able to break a working install. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>6</Order>
-          <Path>cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vioserial (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial /subdirs /install) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; exit /b 0</Path>
+          <Path>cmd.exe /c (for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vioserial\w10\amd64\vioser.inf (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial\w10\amd64\vioser.inf /install) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1) &amp; exit /b 0</Path>
           <Description>Install the virtio-serial driver the agent needs</Description>
         </RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add">
