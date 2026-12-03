@@ -215,6 +215,61 @@ def verify(out):
         raise SystemExit("the rebuilt medium is only %d bytes" % size)
 
 
+# = THE AGENT'S BOOT-TIME INSTALLER, ON THE MEDIUM ===================================
+#
+# WIN\Setup\Scripts\SetupComplete.cmd IS THE CONTRACT: Setup copies `$OEM$\$$\` over `%WINDIR%`
+# and runs `SetupComplete.cmd` from there once, as SYSTEM, after the image is applied - and a failure
+# in it does NOT fail the install. That is exactly what an optional agent install needs.
+#
+# IT DOWNLOADS FROM THE HOST SHARE, NOT FROM THE CD: the binary is 5.3 MB and comes from the daemon's
+# `http://172.30.0.1:8080/shared/` (written before the guest boots by `scripts/stage-agent.py`), so
+# no secret and no large file is baked into a published medium. `certutil -urlcache -f` is the
+# download because it needs no PowerShell profile and no window.
+SETUP_COMPLETE = r"""@echo off
+setlocal
+set LOG=C:\Windows\Temp\easyvm-agent.log
+echo === SetupComplete.cmd %DATE% %TIME% >> "%LOG%"
+
+REM = THE HOST SHARE CARRIES THE AGENT AND THE DAEMON'S ADDRESS ==================
+set BASE=http://172.30.0.1:8080/shared
+set DEST=C:\ProgramData\easyvm
+if not exist "%DEST%" mkdir "%DEST%"
+
+certutil.exe -urlcache -f -split "%BASE%/easyvm-agent-windows-amd64.exe" "%DEST%\easyvm-agent.exe" >> "%LOG%" 2>&1
+if exist "%DEST%\easyvm-agent.exe" (
+  echo downloaded >> "%LOG%"
+) else (
+  echo download FAILED >> "%LOG%"
+)
+
+REM = FIREWALL OFF: this guest exists to be driven from the host, and the agent listens on a port
+REM it must accept from 172.30.0.1.
+netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1
+
+REM = AN AtStartup SYSTEM TASK, NOT A SERVICE: easyvm-agent has no Windows service-control handler,
+REM so `sc create` answers 1053. schtasks runs it in session 0 on every boot with no login.
+schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
+schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
+echo === done %DATE% %TIME% >> "%LOG%"
+
+REM = AND REPORT BACK, because a guest with no agent cannot be asked why ==========
+powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri '%BASE%/guest-setupcomplete.log' -InFile '%LOG%' -TimeoutSec 20 | Out-Null } catch { }"
+endlocal
+"""
+
+
+def install_setup_complete(root):
+    """Write `$OEM$/$$/Setup/Scripts/SetupComplete.cmd` into an unpacked medium."""
+    scripts = os.path.join(root, "$OEM$", "$$", "Setup", "Scripts")
+    os.makedirs(scripts, exist_ok=True)
+    path = os.path.join(scripts, "SetupComplete.cmd")
+    # CRLF: this is a .cmd, and cmd.exe reads a bare-LF file as one long line.
+    with open(path, "w", encoding="ascii", newline="") as f:
+        f.write(SETUP_COMPLETE.replace("\n", "\r\n"))
+    print("  agent installer: $OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
+          % os.path.getsize(path))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
@@ -233,6 +288,24 @@ def main():
             shutil.copyfile(args.iso, args.out)
             return
         print("  found: %s" % ", ".join("%s -> %s" % (k, v) for k, v in got.items()))
+        # = THE GUEST AGENT'S AT-BOOT INSTALLER GOES ON THE MEDIUM ITSELF ==========
+        #
+        # `$OEM$\$$\Setup\Scripts\SetupComplete.cmd` is run ONCE by Setup, after the image is
+        # applied and after specialize, as SYSTEM - and its exit status is NOT part of the install's
+        # success. That is the one place a post-install customisation can live without being able to
+        # kill the install, and it is the place this repository needed:
+        #
+        #   `specialize`  killed the install at 58% ("restarted unexpectedly") whenever a driver or
+        #                 MSI install ran there - measured on four runs.
+        #   `FirstLogonCommands` NEVER RAN. MEASURED on run 47074034996: the guest reported nothing
+        #                 back (two 404s on its own logs) and its agent never answered, because an
+        #                 AutoLogon logon does not trigger the first-logon commands.
+        #   the ANSWER CD  does not work either: Windows copies `$OEM$` only off the MEDIUM IT IS
+        #                 INSTALLING FROM, and the answer file is a second disc.
+        #
+        # So it goes here, into the rebuilt Windows medium, which this tool already unpacks and
+        # writes back with `genisoimage -udf`.
+        install_setup_complete(root)
         rebuild(root, args.out, got)
         verify(args.out)
         print("  done")
