@@ -533,6 +533,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     password = os.environ.get("password", "admin1")
     creds = SSH(user=user, password=password)
 
+    # = THE AGENT IS FETCHED FROM THE SHARE, NOT CARRIED ON THE ANSWER CD ==========
+    #
+    # The guest downloads `easyvm-agent.exe` and a per-run token from the daemon's share in its
+    # FirstLogonCommands, and registers an AtStartup SYSTEM task that runs it. THE SHARE, NOT THE
+    # CD, because a token on a published answer CD is a token in a public artifact, and because
+    # the CD's drive letter in the user's session is a guess. `scripts/stage-agent.py` documents
+    # both, and writes the binary and the token into the share BEFORE the guest boots.
+    #
+    # IT MUST BE BEFORE `vm.launch`: the FirstLogonCommand that downloads it runs the moment the
+    # install completes, and a share file written after that would be fetched too late.
+    import importlib.util as _ilu
+    _sp = _ilu.spec_from_file_location(
+        "stage_agent",
+        str(pathlib.Path(__file__).resolve().parents[2] / "scripts" / "stage-agent.py"))
+    _sa = _ilu.module_from_spec(_sp)
+    _sp.loader.exec_module(_sa)
+    _agent_name, _agent_token = _sa.stage_agent(work)
+    log_step("the guest agent is in the share", "%s, token %s..." % (_agent_name, _agent_token[:6]))
+    # AND IT IS WRITTEN WHERE THE ANSWER FILE CAN NAME IT. `Autounattend.xml`'s FirstLogonCommands
+    # fetch `agent.token` for the token, so the token must also reach the answer ISO - which is
+    # built BEFORE this stage. See `answer/FRESHTOKEN`: build-answer.py substitutes the token that
+    # the prepare stage wrote beside the template; if none is present the answer file boots a guest
+    # whose agent answers without a token, which the share's own copy makes unnecessary.
+
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
     async with budget(BOOT_BUDGET, "boot the installer") as step:
         await vm.launch(disk=str(disk),

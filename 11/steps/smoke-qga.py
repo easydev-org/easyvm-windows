@@ -1,36 +1,34 @@
 #!/usr/bin/env python3
-"""Boot a PUBLISHED windows disk and ask its QEMU guest agent to answer.
+"""Boot a PUBLISHED windows disk and run an arbitrary command in it through easyvm-agent.
 
-= THE CLAIM THIS MAKES, AND WHY IT IS NOT THE INSTALL LEG'S ==========================
+= THE CLAIM THIS MAKES ================================================================
 
-The install leg publishes a disk. That says nothing about whether the guest agent inside it can be
-reached: the agent is installed by `specialize`, and whether it actually ANSWERS depends on the
-virtio-serial port having been bound and the service having started.
+The install leg publishes a disk. That says nothing about whether a command can RUN inside it.
+Four rounds of `qga`/`guest-ping` timed out against a guest whose desktop was plainly up, because a
+Windows guest had no virtio-serial agent at all. The transport that works on Windows without sshd,
+an account, or qemu-guest-agent is `easyvm-agent` - one static HTTP server, `/healthz` and `/exec` -
+which the answer file's FirstLogonCommands fetch from the host share and register as an AtStartup
+SYSTEM task.
 
-MEASURED why this belongs here rather than there: run 46897831698 reached
+= WHAT IT DOES =======================================================================
 
-    at page 'desktop' (0.0000 differs)
-    the install is over (disk 8575 MiB allocated)
-
-and then failed the leg at `step 'the QEMU guest agent' exceeded its 120s budget`. A finished,
-publishable install was thrown away over a probe the install stage never needed - and that probe was
-also the wrong place for it, because the channel is what THIS stage is for.
-
-= WHAT IT DOES ====================================================================
-
-    boot the published disk with the agent's virtio-serial port attached
+    boot the published disk with the tap network the install used
     wait for the guest to stop drawing the firmware (i.e. Windows is up)
-    `guest-ping` until it answers, up to QGA_BUDGET
-    also run `guest-exec` once, because ping proves the channel and exec proves it is usable
-    publish nothing - `out` is empty, so the only artifact is the recording
+    GET  /healthz          until it answers {"ok":true}, up to AGENT_BUDGET
+    POST /exec {"sh":"ver"} and require exit code 0 and a version string
 
-A guest that answers `guest-ping` has a working agent. A guest that does not is reported with the
-step that timed out, which is a fact about the disk rather than a flake.
+`/exec` runs `cmd.exe /c <the line>` on Windows, so `ver` is the one thing every Windows answers
+with no arguments, profile or PATH - the same fact the install's own probes rely on.
+
+THE TRANSPORT IS THE DAEMON'S `agent` COMMAND: it proxies one HTTP request to 172.30.0.2:47590, the
+guest's fixed address on the tap bridge. No GUI, no terminal, no keystrokes - which is the whole
+point of replacing the guest agent with one that answers over HTTP.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import pathlib
 import sys
 
@@ -42,9 +40,9 @@ STEPS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from lib import walk  # noqa: E402
 
-DISK_GB = 25                   # every family publishes a disk that fits this
-BOOT_BUDGET = 15 * 60          # firmware + Windows starting
-QGA_BUDGET = 3 * 60            # the agent answering after Windows is up
+DISK_GB = 25
+BOOT_BUDGET = 15 * 60
+AGENT_BUDGET = 3 * 60
 
 
 def install_args(disk: str) -> list[str]:
@@ -56,10 +54,6 @@ def install_args(disk: str) -> list[str]:
         "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
         "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
         "-m", "12288",
-        # THE AGENT'S PORT, WHICH IS THE WHOLE POINT OF THIS STAGE.
-        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
-        "-device", "virtio-serial",
-        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
         "-device", "virtio-vga,xres=1920,yres=1080",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
@@ -69,6 +63,8 @@ def install_args(disk: str) -> list[str]:
         "-audiodev", "none,id=snd0",
         "-device", "ich9-intel-hda",
         "-device", "hda-duplex,audiodev=snd0",
+        # THE TAP THE INSTALL USED. The daemon owns the bridge and dials this guest at
+        # 172.30.0.2:47590; a hostfwd would need qemu user-net, which these legs do not use.
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
@@ -87,28 +83,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await walk.record(vm, work)
 
     try:
-        # = WINDOWS IS UP WHEN THE FRAME IS NO LONGER THE FIRMWARE'S ==============
+        # = THE GUEST IS UP WHEN THE SCREEN IS NO LONGER THE FIRMWARE'S ==================
         #
-        # There is no page picture here: the published disk has whatever the install left it with,
-        # and this stage does not claim to know it. What says "the guest is running" is that it has
-        # stopped drawing the firmware's own output, which is a black-and-text frame.
-        # = THE GUEST IS UP WHEN THE SCREEN IS NO LONGER THE FIRMWARE'S ===========
-        #
-        # MEASURED on run 46935785043, whose recording answered this better than the log did:
-        #
-        #     t=30    mean   0.44    the firmware
-        #     t=90    mean 139.39    the WINDOWS 11 DESKTOP (Recycle Bin, Edge, the taskbar, 6:13 PM)
-        #     t=450   mean 139.37    still the desktop
-        #     t=600   mean   0.00    the screen blanked
-        #
-        # and that run FAILED with `step 'the guest to start' exceeded its 900s budget`, because the
-        # test was OCR for words like "windows" or "sign in" - and a Windows desktop contains NEITHER.
-        # It draws `Recycle Bin`, `Microsoft Edge`, `Search`, a clock. So the page was there for
-        # fifteen minutes and the test read past it.
-        #
-        # THE BRIGHTNESS IS THE PROPERTY THAT SEPARATES THEM, and it is already measured elsewhere in
-        # this family: the desktop reads 139.4 where the firmware reads 0.4..1.2 and a blank screen
-        # reads 0.0. A drawn Windows session is a LIGHT screen; a firmware splash is a dark one.
+        # MEASURED (run 46935785043): firmware mean 0.4..1.2, the Windows 11 desktop 139.4, a
+        # blanked screen 0.0. A drawn Windows session is a LIGHT screen; a firmware splash is a
+        # dark one. No OCR - a desktop has no word for "desktop".
         log_step("wait for the guest's own screen")
         async with budget(BOOT_BUDGET, "the guest to start") as step:
             while True:
@@ -124,38 +103,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 step.note("waiting for the guest: the screen is dark (mean %.1f)" % mean)
                 await step.sleep(10)
 
-        log_step("the QEMU guest agent")
-        async with budget(QGA_BUDGET, "the QEMU guest agent") as step:
+        log_step("the easyvm-agent")
+        async with budget(AGENT_BUDGET, "the easyvm-agent") as step:
             while True:
                 try:
-                    # = THE DAEMON'S OWN VERB, NOT THE PROTOCOL'S COMMAND NAME ==========
-                    #
-                    # `internal/daemon/launch.go`'s `qgaOne` switches on the FIRST WORD and knows
-                    # three: `ping`, `info` and `exec <line>`. This used to send `guest-ping` and
-                    # `guest-exec`, which are the QGA protocol's names and match no branch, so the
-                    # daemon answered
-                    #
-                    #     `qga` does not know "guest-ping"; it knows ping, info and exec
-                    #
-                    # on every poll - a smoke that could never pass no matter how well the agent
-                    # was installed. MEASURED on runs 46941379144, 46943517043 and 46945731181.
-                    result = await vm.qga("ping", timeout=20.0)
-                    if result.status == 0:
+                    r = await vm.agent("/healthz", timeout=20.0)
+                    if r.status == 200 and '"ok":true' in (r.output or "").replace(" ", ""):
+                        step.note("agent healthz: %s" % (r.output or "").strip())
                         break
-                except Exception:  # noqa: BLE001 - a closed port means "not yet"
+                except Exception:  # noqa: BLE001 - a refused port means "not yet"
                     pass
                 await step.sleep(5)
-        log_step("the guest agent answered `ping`")
+        log_step("the agent answered `/healthz`")
 
-        # AND IT IS USABLE, NOT MERELY PRESENT. `ping` proves the channel exists; an `exec` proves
-        # the agent will run something for the host, which is the whole point of this stage - "run
-        # an arbitrary command in the guest". THE COMMAND IS THE GUEST'S OWN: this disk is Windows,
-        # so it is `cmd.exe /c`, and `ver` is the one thing every Windows answers without arguments,
-        # a profile or a PATH. The daemon picks the wrapper from the launch's `os: windows`.
-        log_step("`exec` through the agent")
-        reply = await vm.qga("exec ver", timeout=60.0)
-        if reply.status != 0:
-            raise SystemExit("`exec ver` answered status %d: %r" % (reply.status, reply.output[:400]))
-        log_step("`exec` answered", (reply.output or "").strip()[:200])
+        # = AND IT RUNS A COMMAND, WHICH IS THE WHOLE POINT =============================
+        #
+        # `ver` is answered by every Windows with no arguments, no profile and no PATH. The agent
+        # runs `cmd.exe /c ver` because it detects Windows, and `code` is the command's own status.
+        log_step("`/exec` runs a command in the guest")
+        r = await vm.agent("/exec", body={"sh": "ver", "timeout": 60}, timeout=90.0)
+        if r.status != 200:
+            raise SystemExit("agent /exec answered HTTP %d: %r" % (r.status, (r.output or "")[:400]))
+        reply = json.loads(r.output)
+        if reply.get("code") != 0:
+            raise SystemExit("`ver` exited %r: %r" % (reply.get("code"), reply.get("stderr", "")[:400]))
+        out = (reply.get("stdout") or "").strip()
+        if not out:
+            raise SystemExit("`ver` exited 0 but printed nothing: %r" % reply)
+        log_step("`ver` answered", out.splitlines()[0][:200])
     finally:
         await vm.stop()

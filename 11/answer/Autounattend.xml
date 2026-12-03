@@ -361,51 +361,48 @@ __LABCONFIG__
         <SkipMachineOOBE>true</SkipMachineOOBE>
         <SkipUserOOBE>true</SkipUserOOBE>
       </OOBE>
-      <!-- = THE QEMU GUEST AGENT, INSTALLED AFTER THE FIRST LOGON ===============
-           WHY NOT `specialize`: MEASURED on four runs, an agent install during
-           specialize makes Setup answer "The computer restarted unexpectedly..."
-           at 58%, because pnputil and msiexec want a restart while Setup is still
-           finalising the image. `FirstLogonCommands` runs AFTER the install is
-           declared complete, as the auto-logon administrator, so its failure can
-           no longer cost the install - and the auto-logon is already on, 65432
-           times, so it runs on the first desktop this guest ever draws.
+      <!-- = THE easyvm-agent, INSTALLED AFTER THE FIRST LOGON ====================
+           THIS IS HOW ARBITRARY COMMANDS REACH A WINDOWS GUEST WITH NO GUI, NO
+           TERMINAL AND NO qemu-guest-agent.
 
-           `%~d0` IS THE ANSWER CD'S OWN DRIVE: setup runs this from the account's
-           session with the answer CD still attached, and virtio-win is beside it.
-           Ten letters of headroom follow.
+           WHY NOT `specialize`: MEASURED on four runs, an install during specialize
+           makes Setup answer "The computer restarted unexpectedly or encountered an
+           unexpected error" at 58%, because a driver/MSI install wants a restart while
+           Setup is still finalising the image. `FirstLogonCommands` runs AFTER the
+           install is declared complete, as the auto-logon administrator - and this
+           file already auto-logs-on 65432 times - so it runs the first time the guest
+           ever draws a desktop, and its failure cannot cost the install.
 
-           EVERY STEP WRITES TO ONE LOG. A smoke that cannot reach the agent is
-           then diagnosed from C:\Windows\Temp\qga-install.log instead of guessed
-           at - which is exactly what the previous four rounds had to do. -->
+           WHY NOTHING IS ON THE CD: the CD's drive letter in the user's session is a
+           guess, and a published answer CD must not carry a secret. The binary comes
+           from the daemon's SHARE instead - the same `http://172.30.0.1:8080/shared/`
+           a Linux leg's boot oneshot fetches from, written by `scripts/stage-agent.py`
+           before the guest boots.
+
+           `certutil -urlcache -f` IS THE DOWNLOAD, not `Invoke-WebRequest`: it needs no
+           PowerShell profile and no window, and it prints the bytes it wrote.
+
+           A SCHEDULED TASK, NOT A SERVICE: easyvm-agent has no Windows service-control
+           handler, so `sc create` answers 1053 ("did not respond in a timely fashion").
+           `schtasks /sc onstart /ru SYSTEM /rl HIGHEST` runs it in session 0 on every
+           boot, which is what running arbitrary commands needs, and it touches nothing
+           on the guest's desktop.
+
+           A FAILING STEP HERE CANNOT FAIL THE INSTALL - but it IS visible: a smoke that
+           cannot reach the agent times out on port 47590, and `C:\ProgramData\easyvm`
+           holds whatever arrived. -->
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Install the virtio-serial driver from the virtio-win medium</Description>
-          <CommandLine>cmd.exe /c (for %d in (D E F G H I J K L M) do @if exist %d:\vioserial\w10\amd64\vioser.inf (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial\w10\amd64\vioser.inf /install)) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</CommandLine>
+          <Description>Download the easyvm-agent from the host share</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d='C:\ProgramData\easyvm'; New-Item -ItemType Directory -Force -Path $d | Out-Null; certutil.exe -urlcache -f -split 'http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe' \"$d\easyvm-agent.exe\""</CommandLine>
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
           <Order>2</Order>
-          <Description>Install the QEMU guest agent and start its service</Description>
-          <CommandLine>cmd.exe /c (for %d in (D E F G H I J K L M) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi (echo found the agent MSI on %d: &amp; msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart /l*v C:\Windows\Temp\qga-msi.log)) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe config QEMU-GA start= auto &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe start QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe query QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</CommandLine>
+          <Description>Register the agent as an AtStartup SYSTEM task and start it now</Description>
+          <CommandLine>cmd.exe /c schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &amp; schtasks.exe /run /tn EasyVMAgent</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
-
-
-      <!-- No FirstLogonCommands and no $OEM$ scripts.
-
-           This answer file is the whole guest-side contract: setup reads it and
-           nothing else runs inside the guest. Everything a post-install script
-           would have done is either already configured above (RDP, the account,
-           the OOBE skips) or is verified from the host:
-
-             which edition   lib/wim.py reads install.wim before boot
-             did it finish   port 3389, which only listens after OOBE completes
-
-           The alternative - staging SetupComplete.cmd under
-           $OEM$\$$\Setup\Scripts\ - is what dockur does, and it is a reasonable
-           design; it is not used here because a guest that stages no script has
-           one fewer way to fail, and the two things it would have verified are
-           cheaper to see from outside. -->
     </component>
   </settings>
 
