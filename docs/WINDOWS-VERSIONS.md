@@ -21,6 +21,15 @@ downloads nothing: the caller decides whether to fetch 5-8 GiB and where to put 
 Windows needs a different emulator, AAVMF, `-machine virt` and an ARM64 host for KVM. The medium and the
 answer-file half were prepared and then removed rather than left as a stage that could never pass.
 
+## Reaching the guest after it is installed
+
+There is no sshd in these guests and `qemu-guest-agent` never worked in them. Commands reach a
+published disk through **easyvm-agent**, fetched by `SetupComplete.cmd` from the host share and run
+as an AtStartup SYSTEM task. The path has four measured traps - `specialize` cannot run the install,
+`FirstLogonCommands` never fires under AutoLogon, `$OEM$` must sit under `sources/`, and `certutil`
+cannot download as SYSTEM. All four, and the verification, are in
+[WINDOWS-GUEST-AGENT.md](WINDOWS-GUEST-AGENT.md).
+
 ## The edition selector is read from the medium, never copied
 
 Every answer file selects WHICH image on the medium to install, and that selection used to be
