@@ -682,7 +682,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # /shared/guest-download.log and /shared/guest-task.log. Those files are the only view
         # inside a guest this leg has: it has no sshd and no qga, and the agent is precisely what
         # may have failed. Printing them here turns "the agent did not answer" into the reason.
-        for _name in ("guest-runonce.log",):
+        for _name in ("guest-setupcomplete.log",):
             try:
                 _r = await vm.agent("/healthz", timeout=5.0)  # warm; ignored
             except Exception:  # noqa: BLE001

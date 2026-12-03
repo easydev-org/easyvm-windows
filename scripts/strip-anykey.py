@@ -260,14 +260,34 @@ endlocal
 
 
 def install_setup_complete(root):
-    """Write `$OEM$/$$/Setup/Scripts/SetupComplete.cmd` into an unpacked medium."""
-    scripts = os.path.join(root, "$OEM$", "$$", "Setup", "Scripts")
+    """Write `sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd` into an unpacked medium.
+
+    = IT GOES UNDER `sources/`, NOT THE MEDIUM ROOT - AND THAT WAS THE WHOLE BUG ==========
+
+    IT WAS AT THE ROOT AND NEVER RAN. `$OEM$` is looked for BESIDE `install.wim`, i.e. in
+    `sources/`, because that directory is what Setup treats as "the installation source" after it
+    copies the medium's tree to its own scratch location. Microsoft's own documentation says it with
+    the path spelled out:
+
+        \sources\$OEM$\$$\Setup\Scripts\SetupComplete.cmd
+
+    MEASURED: three answers put it at the root (`\$OEM$\$$\Setup\Scripts\SetupComplete.cmd`),
+    verified it was in the published ISO's directory table, and the guest still posted no log and
+    its agent never answered - because Setup copied `sources\` and left the root's `$OEM$` alone.
+
+    = AND WHY THIS RATHER THAN A STANDARDIZE STEP ======================================
+
+    `SetupComplete.cmd` runs as SYSTEM, once, after the image is applied and BEFORE the first logon -
+    and Setup does not check its exit code, so it cannot fail the install. It does not depend on
+    AutoLogon (FirstLogonCommands does, and never ran here) and it runs where the network is up.
+    """
+    scripts = os.path.join(root, "sources", "$OEM$", "$$", "Setup", "Scripts")
     os.makedirs(scripts, exist_ok=True)
     path = os.path.join(scripts, "SetupComplete.cmd")
     # CRLF: this is a .cmd, and cmd.exe reads a bare-LF file as one long line.
     with open(path, "w", encoding="ascii", newline="") as f:
         f.write(SETUP_COMPLETE.replace("\n", "\r\n"))
-    print("  agent installer: $OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
+    print("  agent installer: sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
           % os.path.getsize(path))
 
 
