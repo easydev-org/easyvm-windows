@@ -549,6 +549,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         str(pathlib.Path(__file__).resolve().parents[2] / "scripts" / "stage-agent.py"))
     _sa = _ilu.module_from_spec(_sp)
     _sp.loader.exec_module(_sa)
+    # A LINE BEFORE AND AFTER, because this step is BEFORE the first `log_step`: MEASURED on run
+    # 47048799911, a stall here left the check-run with NO OUTPUT for six minutes and looked like a
+    # dead log-stream rather than a slow pull. `log_step` writes to the same stdout log-stream reads.
+    log_step("fetching the guest agent into the share")
     _agent_name, _agent_token = _sa.stage_agent(work)
     log_step("the guest agent is in the share", "%s, token %s..." % (_agent_name, _agent_token[:6]))
     # AND IT IS WRITTEN WHERE THE ANSWER FILE CAN NAME IT. `Autounattend.xml`'s FirstLogonCommands

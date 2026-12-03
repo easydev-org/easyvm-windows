@@ -47,13 +47,36 @@ def _sha256(b: bytes) -> str:
 
 
 def shell_pull(dest: pathlib.Path) -> bytes:
-    """Pull the agent through `.github/pull-artifact.sh`, which resumes and needs only ghcr."""
+    """Pull the agent through `.github/pull-artifact.sh`, which resumes and needs only ghcr.
+
+    = EVERY STEP PRINTS, AND THE SUBPROCESS HAS A DEADLINE ============================
+
+    MEASURED on run 47048799911: the walkthrough's check-run held NO OUTPUT for six minutes while
+    three legs sat there. The cause was not log-stream - it was this function, called BEFORE the
+    first `log_step`, so a stall here printed nothing at all, plus `pull-artifact.sh`'s `curl`, which
+    has NO `--max-time` and waits forever on a connection that stops answering.
+
+    So: say what is about to happen, bound it, and keep the subprocess's own output, because its
+    lines - `=== manifest`, `layer sha256:...`, `attempt 1/8` - are the diagnosis when it fails.
+    """
     import subprocess
+    import sys
     here = pathlib.Path(__file__).resolve().parent.parent
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-windows")
     script = here / ".github" / "pull-artifact.sh"
-    subprocess.run(["sh", str(script), "ghcr.io", repo, AGENT_TAG, str(dest)],
-                   check=True, env=os.environ)
+    print("  pulling %s:%s from ghcr (sha256-pinned) ..." % (repo, AGENT_TAG), flush=True)
+    # 300 s IS THREE MINUTES OF A 5 MB FILE: generous for a slow registry, short enough that a
+    # black-holed connection is a failure with a message rather than a silent six-minute hang.
+    try:
+        r = subprocess.run(["sh", str(script), "ghcr.io", repo, AGENT_TAG, str(dest)],
+                           check=False, env=os.environ, timeout=300,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("pulling %s:%s did not finish in 300s" % (repo, AGENT_TAG))
+    for line in (r.stdout or "").splitlines()[-20:]:
+        print("    " + line, flush=True)
+    if r.returncode != 0:
+        raise SystemExit("pull-artifact.sh exited %d for %s:%s" % (r.returncode, repo, AGENT_TAG))
     return dest.read_bytes()
 
 
