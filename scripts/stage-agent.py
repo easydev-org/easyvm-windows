@@ -60,7 +60,7 @@ def shell_pull(dest: pathlib.Path) -> bytes:
 def fetch_agent(work) -> pathlib.Path:
     """Download the agent into `work` (the PREPARE stage, which has GITHUB_TOKEN and ghcr).
 
-    Returns the local path. The install stage calls `share_agent` with that path - it does NOT
+    Returns the local path. `stage_agent` uses it when the file is not already there - it does NOT
     download, because the walkthrough's shell has no GITHUB_TOKEN (MEASURED on run 47043211281:
     `::error::GITHUB_TOKEN is empty; a private package needs it`, from inside pull-artifact.sh).
     """
@@ -83,7 +83,7 @@ def fetch_agent(work) -> pathlib.Path:
     return dest
 
 
-def share_agent(work) -> tuple[str, str]:
+def stage_agent(work) -> tuple[str, str]:
     """Fetch the agent into the share; return (name, token) - token is "" unless one was asked for.
 
     `work` is the stage's work directory. The daemon's share is written over HTTP, exactly as
@@ -126,3 +126,6 @@ def share_agent(work) -> tuple[str, str]:
         print("  staged easyvm-agent.token (%d hex chars)" % len(token))
     print("  staged %s (%d bytes, sha256:%s)" % (AGENT_NAME, len(blob), got[:16]))
     return AGENT_NAME, token
+
+# THE OLD NAME, FOR CALLERS THAT REACHED FOR IT BEFORE THIS FILE HAD TWO HALVES.
+share_agent = stage_agent
