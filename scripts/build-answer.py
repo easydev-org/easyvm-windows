@@ -495,17 +495,12 @@ def build(template, virtio_iso, out, label, values, versions=DRIVER_VERSIONS):
         found = extract_drivers(virtio_iso, stage, versions)
         print(f"  drivers on the answer CD: {', '.join(found)}")
 
-        # THE AGENT IS INSTALLED BY SetupComplete.cmd, NOT BY A specialize STEP. See
-        # scripts/setup-complete.py for the four runs that put a driver-and-MSI install during
-        # specialize at 58% with "the computer restarted unexpectedly"; SetupComplete runs AFTER
-        # the image is finished and its exit status cannot fail the install.
-        import importlib.util
-        _spec = importlib.util.spec_from_file_location(
-            "setup_complete", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                           "setup-complete.py"))
-        _sc = importlib.util.module_from_spec(_spec)
-        _spec.loader.exec_module(_sc)
-        print(f"  wrote {os.path.relpath(_sc.write(stage), stage)}")
+        # THE AGENT IS INSTALLED BY `FirstLogonCommands` IN THE TEMPLATE, not by a specialize
+        # step and not by `$OEM$`: MEASURED on four runs, an agent install during specialize
+        # makes Setup answer "The computer restarted unexpectedly..." at 58%, and Windows only
+        # copies `$OEM$` off the MEDIUM IT IS INSTALLING FROM - this answer CD is a second disc,
+        # so a `$OEM$` tree here reaches nothing. `FirstLogonCommands` is the documented path for
+        # a second disc, and it runs after the install is declared complete.
 
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         # xorriso refuses an existing output, and a stale one would be published with a fresh log

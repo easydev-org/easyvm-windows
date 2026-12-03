@@ -361,6 +361,35 @@ __LABCONFIG__
         <SkipMachineOOBE>true</SkipMachineOOBE>
         <SkipUserOOBE>true</SkipUserOOBE>
       </OOBE>
+      <!-- = THE QEMU GUEST AGENT, INSTALLED AFTER THE FIRST LOGON ===============
+           WHY NOT `specialize`: MEASURED on four runs, an agent install during
+           specialize makes Setup answer "The computer restarted unexpectedly..."
+           at 58%, because pnputil and msiexec want a restart while Setup is still
+           finalising the image. `FirstLogonCommands` runs AFTER the install is
+           declared complete, as the auto-logon administrator, so its failure can
+           no longer cost the install - and the auto-logon is already on, 65432
+           times, so it runs on the first desktop this guest ever draws.
+
+           `%~d0` IS THE ANSWER CD'S OWN DRIVE: setup runs this from the account's
+           session with the answer CD still attached, and virtio-win is beside it.
+           Ten letters of headroom follow.
+
+           EVERY STEP WRITES TO ONE LOG. A smoke that cannot reach the agent is
+           then diagnosed from C:\Windows\Temp\qga-install.log instead of guessed
+           at - which is exactly what the previous four rounds had to do. -->
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Description>Install the virtio-serial driver from the virtio-win medium</Description>
+          <CommandLine>cmd.exe /c (for %d in (D E F G H I J K L M) do @if exist %d:\vioserial\w10\amd64\vioser.inf (echo found vioserial on %d: &amp; pnputil.exe /add-driver %d:\vioserial\w10\amd64\vioser.inf /install)) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</CommandLine>
+        </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Description>Install the QEMU guest agent and start its service</Description>
+          <CommandLine>cmd.exe /c (for %d in (D E F G H I J K L M) do @if exist %d:\guest-agent\qemu-ga-x86_64.msi (echo found the agent MSI on %d: &amp; msiexec.exe /i %d:\guest-agent\qemu-ga-x86_64.msi /qn /norestart /l*v C:\Windows\Temp\qga-msi.log)) &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe config QEMU-GA start= auto &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe start QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1 &amp; sc.exe query QEMU-GA &gt;&gt; C:\Windows\Temp\qga-install.log 2&gt;&amp;1</CommandLine>
+        </SynchronousCommand>
+      </FirstLogonCommands>
+
 
       <!-- No FirstLogonCommands and no $OEM$ scripts.
 
