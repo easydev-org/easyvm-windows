@@ -641,6 +641,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 "the desktop is on screen but the disk allocates only %d MiB - nothing was written "
                 "to it (the last logged step is the one to read)" % written)
         log_step("the install is over", "disk %d MiB allocated" % written)
+        # = DOES THE AGENT THE ANSWER FILE INSTALLED ACTUALLY ANSWER? ================
+        #
+        # This is a CHECK, not a gate: a guest whose agent is not up is still a perfectly good
+        # installed disk (the publish step below decides that), so a failure here is logged, not
+        # raised. What it buys is the diagnosis the last four rounds did not have: whether
+        # `FirstLogonCommands` ran, whether the share download worked, and whether the AtStartup task
+        # started - all of which the agent answers in one HTTP response.
+        #
+        # IT RUNS AT THE DESKTOP, WHICH IS WHEN FirstLogonCommands RUN. If the answer file's steps are
+        # wrong, this says so while the guest is still alive rather than in a smoke twenty minutes
+        # later with only a timeout.
+        log_step("checking the guest agent the answer file installed")
+        try:
+            reply = await vm.agent("/healthz", timeout=20.0)
+            log_step("agent /healthz", "HTTP %d %r" % (reply.status, (reply.output or "")[:160]))
+            if reply.status == 200:
+                ex = await vm.agent("/exec", body={"sh": "ver", "timeout": 30}, timeout=60.0)
+                log_step("agent /exec ver", "HTTP %d %r" % (ex.status, (ex.output or "")[:200]))
+        except Exception as _e:  # noqa: BLE001 - the publish decision is separate, see above
+            log_step("the agent did not answer (the disk is still publishable)", str(_e)[:300])
 
         # = THE GUEST AGENT IS NOT THIS STAGE'S BUSINESS ============================
         #
