@@ -260,7 +260,7 @@ endlocal
 
 
 def install_setup_complete(root):
-    """Write `sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd` into an unpacked medium.
+    r"""Write `sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd` into an unpacked medium.
 
     = IT GOES UNDER `sources/`, NOT THE MEDIUM ROOT - AND THAT WAS THE WHOLE BUG ==========
 
@@ -269,7 +269,7 @@ def install_setup_complete(root):
     copies the medium's tree to its own scratch location. Microsoft's own documentation says it with
     the path spelled out:
 
-        \sources\$OEM$\$$\Setup\Scripts\SetupComplete.cmd
+        sources\\$OEM$\\$$\\Setup\\Scripts\\SetupComplete.cmd
 
     MEASURED: three answers put it at the root (`\$OEM$\$$\Setup\Scripts\SetupComplete.cmd`),
     verified it was in the published ISO's directory table, and the guest still posted no log and
@@ -290,59 +290,6 @@ def install_setup_complete(root):
     print("  agent installer: sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
           % os.path.getsize(path))
 
-
-# = WinPE: THE AGENT GOES INTO `boot.wim`'s startnet.cmd ==============================
-#
-# A WinPE medium has no install, no answer file and no OOBE - it boots `sources/boot.wim` into a RAM
-# disk and runs `X:\Windows\System32\startnet.cmd`. That file is WinPE's SetupComplete.cmd, and
-# editing it is the whole customisation:
-#
-#     certutil -urlcache -f <share>/easyvm-agent-windows-amd64.exe X:\easyvm-agent.exe
-#     start "" X:\easyvm-agent.exe -port 47590
-#
-# X: IS A RAM DISK: writable, and gone on the next boot. That is fine here - the agent only has to
-# exist for THIS boot, which is the whole life of a WinPE session - and it is why the download is
-# repeated every time instead of being baked in.
-#
-# THE EDIT NEEDS `wimlib-imagex`, because startnet.cmd lives INSIDE boot.wim and not on the ISO's
-# file system. `wimlib-imagex update <wim> 1 --command="add ..."` replaces it in place.
-WINPE_STARTNET = r"""@echo off
-rem = easyvm: fetch and start the agent, then hand over to the normal WinPE shell ====
-rem X: is a RAM disk, so this runs on EVERY boot; the download is one HTTP GET from the host share.
-set BASE=http://172.30.0.1:8080/shared
-certutil.exe -urlcache -f -split "%BASE%/easyvm-agent-windows-amd64.exe" X:\easyvm-agent.exe
-if exist X:\easyvm-agent.exe start "" X:\easyvm-agent.exe -port 47590
-rem WinPE HAS NO FIREWALL by default, so there is nothing to open.
-wpeinit
-cmd.exe
-"""
-
-
-def patch_winpe(root):
-    """Replace `sources/boot.wim`'s startnet.cmd with the agent bootstrap.
-
-    Returns True when this medium is a WinPE medium (i.e. it has `sources/boot.wim`), False when it
-    is a normal installation medium.
-    """
-    boot_wim = None
-    for cand in ("sources/boot.wim", "SOURCES/BOOT.WIM", "Sources/boot.wim"):
-        p = os.path.join(root, cand)
-        if os.path.exists(p):
-            boot_wim = p
-            break
-    if boot_wim is None:
-        return False
-    have("wimlib-imagex")
-    script = os.path.join(os.path.dirname(boot_wim), "_easyvm-startnet.cmd")
-    # CRLF: cmd.exe reads a bare-LF .cmd as one long line.
-    with open(script, "w", encoding="ascii", newline="") as f:
-        f.write(WINPE_STARTNET.replace("\n", "\r\n"))
-    # `--command` runs a wimlib script; `add` replaces an existing member of that name.
-    run(["wimlib-imagex", "update", boot_wim, "1",
-         "--command", "add %s /Windows/System32/startnet.cmd" % script])
-    os.remove(script)
-    print("  winpe: replaced /Windows/System32/startnet.cmd in sources/boot.wim")
-    return True
 
 
 def main():
@@ -380,12 +327,9 @@ def main():
         #
         # So it goes here, into the rebuilt Windows medium, which this tool already unpacks and
         # writes back with `genisoimage -udf`.
-        # A WinPE MEDIUM GETS startnet.cmd INSIDE boot.wim; a normal medium gets
-        # $OEM$/$$/Setup/Scripts/SetupComplete.cmd. `patch_winpe` says which this is.
-        if patch_winpe(root):
-            print("  this is a WinPE medium: the agent starts from startnet.cmd")
-        else:
-            install_setup_complete(root)
+        # sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd - see install_setup_complete() for why
+        # it is under `sources/` and not at the medium root.
+        install_setup_complete(root)
         rebuild(root, args.out, got)
         verify(args.out)
         print("  done")
