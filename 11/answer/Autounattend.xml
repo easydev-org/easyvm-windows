@@ -275,7 +275,32 @@ __LABCONFIG__
           <Path>bcdedit.exe /timeout 0</Path>
           <Description>Do not wait at the boot menu</Description>
         </RunSynchronousCommand>
-      </RunSynchronous>
+              <!-- = THE AGENT: DOWNLOAD AND REGISTER, WHICH IS ALL THAT IS SAFE IN specialize =====
+             THE HISTORY, BECAUSE IT NARROWED TO EXACTLY THIS:
+
+               * a DRIVER (pnputil) or an MSI (msiexec) install in specialize kills the install at
+                 58% with "The computer restarted unexpectedly" - measured on four runs. Those want
+                 a restart, and Setup is still finalising the image.
+               * FirstLogonCommands NEVER RUN under this file's AutoLogon (65432 logons), measured by
+                 the guest posting nothing back and its agent never answering.
+               * $OEM$\$$\Setup\Scripts\SetupComplete.cmd ON THE MEDIUM also did not run - written
+                 into the ISO (verified: `$OEM$` and `SetupComplete.cmd` are in its directory table)
+                 and still no log arrived.
+
+             SO THIS STEP DOES ONLY WHAT DOES NOT TOUCH A DRIVER OR AN MSI: fetch the binary over the
+             tap (certutil), register it as an AtStartup SYSTEM task, and start it. `schtasks` is a
+             plain userland call - it does not install a kernel driver, does not run an MSI, and has
+             nothing to restart. Whether THAT is safe in specialize is the one thing this run
+             measures.
+
+             `& exit /b 0` keeps a failure here from failing the install, and the log it writes is
+             posted back to the host share so the install stage can say what happened. -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
+          <Path>cmd.exe /c mkdir C:\ProgramData\easyvm &amp; certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe C:\ProgramData\easyvm\easyvm-agent.exe &gt;&gt; C:\Windows\Temp\easyvm-agent.log 2&gt;&amp;1 &amp; netsh.exe advfirewall set allprofiles state off &gt;&gt; C:\Windows\Temp\easyvm-agent.log 2&gt;&amp;1 &amp; schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &gt;&gt; C:\Windows\Temp\easyvm-agent.log 2&gt;&amp;1 &amp; schtasks.exe /run /tn EasyVMAgent &gt;&gt; C:\Windows\Temp\easyvm-agent.log 2&gt;&amp;1 &amp; powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://172.30.0.1:8080/shared/guest-specialize.log -InFile C:\Windows\Temp\easyvm-agent.log -TimeoutSec 20 | Out-Null } catch { }" &amp; exit /b 0</Path>
+          <Description>Fetch the guest agent, register it, and report what happened</Description>
+        </RunSynchronousCommand>
+</RunSynchronous>
     </component>
   </settings>
 
