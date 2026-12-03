@@ -254,6 +254,24 @@ REM the transfer through `%LOCALAPPDATA%\Microsoft\Windows\INetCache`, and SYSTE
 REM profile at this point in Setup. The line at the BOTTOM of this file then proves the network
 REM itself is fine: its `Invoke-WebRequest -Method Post` reaches the host share and this very log
 REM arrives there. So the download uses the same mechanism that already works.
+REM = THE VIRTIO-SERIAL DRIVER FIRST, OR THE AGENT HAS NO PORT TO OPEN =============
+REM `\\.\Global\org.easyvm.agent.0` IS CREATED BY vioserial. Without the driver the name does not
+REM exist, CreateFile answers "the system cannot find the file specified", and the agent exits - while
+REM the scheduled task still reports SUCCESS, because the TASK started, not the process.
+REM
+REM MEASURED: this answer CD carried Balloon, NetKVM, viogpudo, vioscsi and viostor and NOT vioserial,
+REM and the host timed out on a guest whose agent had installed and registered correctly.
+REM
+REM THE DRIVER COMES OFF THE virtio-win CD that is still attached at D:..M: during SetupComplete. One
+REM INF, not `pnputil /subdirs`: a subdirs walk installs a hundred packages and takes longer than
+REM Setup allows.
+for %%d in (D E F G H I J K L M) do (
+  if exist "%%d:\vioserial\w10\amd64\vioser.inf" (
+    echo === vioserial on %%d >> "%LOG%"
+    pnputil.exe /add-driver "%%d:\vioserial\w10\amd64\vioser.inf" /install >> "%LOG%" 2>&1
+  )
+)
+
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing -Uri '%BASE%/easyvm-agent-windows-amd64.exe' -OutFile '%DEST%\easyvm-agent.exe' -TimeoutSec 120; 'downloaded' } catch { 'download FAILED: ' + $_.Exception.Message }" >> "%LOG%" 2>&1
 if exist "%DEST%\easyvm-agent.exe" (echo have-agent >> "%LOG%") else (echo no-agent >> "%LOG%")
 

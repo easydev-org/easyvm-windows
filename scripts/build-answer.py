@@ -233,7 +233,16 @@ WINPE_DIR = "$WinPEDriver$"
 # MEASURED from the pinned virtio-win ISO: the tree is `viogpudo/{w8,w8.1,w10,w11,2k16,2k19,2k22,2k25}
 # /amd64/viogpudo.inf`, so it resolves exactly like the other four as
 # `$WinPEDriver$/viogpudo/<release>/amd64/...`.
-DRIVERS = ["viostor", "vioscsi", "NetKVM", "Balloon", "viogpudo"]
+# `vioserial` IS THE ONE THIS LIST DID NOT HAVE, AND IT IS WHY THE AGENT COULD NOT START.
+#
+# `\\.\Global\org.easyvm.agent.0` is a VIRTIO-SERIAL PORT, and that device node is created by the
+# vioserial driver. Without it the name does not exist, `CreateFile` fails with "the system cannot
+# find the file specified", and easyvm-agent exits - the task said SUCCESS because the task started,
+# not because the process stayed up.
+#
+# MEASURED: the published answer CD carried Balloon, NetKVM, viogpudo, vioscsi and viostor, and no
+# vioserial; the guest's agent installed, registered and exited, and the host timed out on the port.
+DRIVERS = ["viostor", "vioscsi", "NetKVM", "Balloon", "viogpudo", "vioserial"]
 
 # THE RELEASE TREE IS A FACT ABOUT THE GUEST, NOT A UNIVERSAL PREFERENCE, AND THIS LIST USED TO BE ONE
 # ORDER FOR EVERY FAMILY: `w11` first, always. That is why windows-11 installed and the other three did
