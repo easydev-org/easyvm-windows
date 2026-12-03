@@ -28,10 +28,10 @@ on:
         default: "easydev-org/easyvm-windows"
       daemon_image_tag:
         description: "the easyvm daemon image"
-        default: "v0.0.5-rc"
+        default: "v0.0.5-rc3"
       client_image_tag:
         description: "the easyvm-client image (carries easyvm-run-async and pytesseract)"
-        default: "v0.0.5-raw"
+        default: "v0.0.5-rc3"
 
 concurrency:
   group: windows-10-install-python
@@ -74,7 +74,7 @@ jobs:
     needs: prepare
     if: |
       always() && needs.prepare.result == 'success'
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc3
     secrets: inherit
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
