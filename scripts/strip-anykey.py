@@ -263,7 +263,7 @@ REM ONLY REGISTER A TASK THAT HAS SOMETHING TO RUN. A task pointing at a file th
 REM download is a task that fails silently on every boot, which is the failure mode this whole
 REM exercise has been trying to make visible.
 if exist "%DEST%\easyvm-agent.exe" (
-  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
+  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -virtio-serial" /f >> "%LOG%" 2>&1
   schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
 ) else (
   echo no task: the agent is not on disk >> "%LOG%"

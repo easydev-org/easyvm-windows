@@ -33,12 +33,13 @@ import os
 import pathlib
 import urllib.request
 
-# THE TAG HOLDS THE AGENT'S v0.1.0 WINDOWS BUILD, unchanged. The digest is the SHA-256 of that file
-# as published by easydev-org/easyvm-agent, so a re-pushed tag with different bytes is refused here
-# rather than booted into a guest.
+# THE TAG HOLDS THE AGENT'S `windows-virtio-serial` BUILD: the same agent, plus its own protocol on
+# the virtio-serial port (`-virtio-serial`), so `exec` has no network surface at all. The digest is
+# the SHA-256 of those bytes, so a re-pushed tag with different bytes is refused here rather than
+# booted into a guest.
 AGENT_REPO = "easydev-org/easyvm-windows"
 AGENT_TAG = "easyvm-agent-windows"
-AGENT_SHA = "ea9cb1df83d66521b15abf394983e0e797f74d2d0ae123930c0ae0bfe1fa13ca"
+AGENT_SHA = "53db1e25c8722dcbfb7d37d6137631bbb542612f0b4d0431f2b1d4cf3ae0c335"
 AGENT_NAME = "easyvm-agent-windows-amd64.exe"
 
 

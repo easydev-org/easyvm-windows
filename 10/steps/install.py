@@ -171,7 +171,21 @@ def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
         "-m", "12288",
         "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
         "-device", "virtio-serial",
+        # TWO PORTS ON ONE CONTROLLER, BECAUSE THE GUEST MAY RUN EITHER AGENT.
+        #
+        # `org.qemu.guest_agent.0` is qemu-guest-agent's own port name. `org.easyvm.agent.0` is
+        # easyvm-agent's, and that agent speaks a protocol with NO NETWORK AT ALL: the guest side is
+        # a device object with a DACL of SYSTEM+Administrators, the host side is this socket. The
+        # HTTP transport it used to have (172.30.0.2:47590) was reachable from the whole /24 and from
+        # every process in the guest, which is the wrong boundary for a service that runs commands
+        # as SYSTEM.
+        #
+        # BOTH ARE ATTACHED because the daemon tries easyvm-agent first and falls back to QGA, and a
+        # guest image from before this change still has only the QGA port. Attaching the second port
+        # costs one device and changes nothing for a guest that does not open it.
         "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-chardev", "socket,id=agent0,path=agent.sock,server=on,wait=off",
+        "-device", "virtserialport,chardev=agent0,name=org.easyvm.agent.0",
         "-device", "VGA,xres=1920,yres=1080,vgamem_mb=32",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",

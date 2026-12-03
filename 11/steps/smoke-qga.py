@@ -6,16 +6,21 @@
 The install leg publishes a disk. That says nothing about whether a command can RUN inside it.
 Four rounds of `qga`/`guest-ping` timed out against a guest whose desktop was plainly up, because a
 Windows guest had no virtio-serial agent at all. The transport that works on Windows without sshd,
-an account, or qemu-guest-agent is `easyvm-agent` - one static HTTP server, `/healthz` and `/exec` -
-which the answer file's FirstLogonCommands fetch from the host share and register as an AtStartup
-SYSTEM task.
+an account, or qemu-guest-agent is `easyvm-agent` - one static binary that speaks its own protocol on
+a virtio-serial port. `SetupComplete.cmd` fetches it from the host share and registers an AtStartup
+SYSTEM task that starts it with `-virtio-serial`.
+
+THERE IS NO TCP PORT IN THIS PATH. The guest side is a device object whose DACL is
+SYSTEM+Administrators; the host side is the daemon's unix socket. The HTTP transport that came before
+(172.30.0.2:47590) was reachable from the whole 172.30.0.0/24 and from every process in the guest,
+which is the wrong boundary for something that runs commands as SYSTEM.
 
 = WHAT IT DOES =======================================================================
 
     boot the published disk with the tap network the install used
     wait for the guest to stop drawing the firmware (i.e. Windows is up)
-    GET  /healthz          until it answers {"ok":true}, up to AGENT_BUDGET
-    POST /exec {"sh":"ver"} and require exit code 0 and a version string
+    `ping`                 until the agent answers, up to AGENT_BUDGET
+    `exec ver` through the agent and require exit status 0 and a version string
 
 `/exec` runs `cmd.exe /c <the line>` on Windows, so `ver` is the one thing every Windows answers
 with no arguments, profile or PATH - the same fact the install's own probes rely on.
@@ -63,8 +68,24 @@ def install_args(disk: str) -> list[str]:
         "-audiodev", "none,id=snd0",
         "-device", "ich9-intel-hda",
         "-device", "hda-duplex,audiodev=snd0",
-        # THE TAP THE INSTALL USED. The daemon owns the bridge and dials this guest at
-        # 172.30.0.2:47590; a hostfwd would need qemu user-net, which these legs do not use.
+        # = THE SERIAL PORTS, WHICH ARE HOW THE AGENT IS REACHED NOW ==================
+        #
+        # The HTTP transport on 172.30.0.2:47590 worked and was rejected: it is reachable from the
+        # whole 172.30.0.0/24 and from every process in the guest. easyvm-agent speaks its own
+        # protocol on a virtio-serial port instead, whose guest side is a device object with a
+        # SYSTEM+Administrators DACL and whose host side is the daemon's unix socket - no TCP port
+        # exists, and nothing on a wire can reach `exec`.
+        #
+        # THE INSTALL ATTACHES THE SAME TWO PORTS, so a disk published by it expects these. Both are
+        # here: `org.easyvm.agent.0` for easyvm-agent, `org.qemu.guest_agent.0` for a guest that
+        # still runs qemu-guest-agent.
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-chardev", "socket,id=agent0,path=agent.sock,server=on,wait=off",
+        "-device", "virtserialport,chardev=agent0,name=org.easyvm.agent.0",
+        # THE TAP IS STILL HERE for everything else a guest may want (and because the install used
+        # it); it is no longer the agent's transport.
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
@@ -119,33 +140,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             except Exception as _e:  # noqa: BLE001
                 log_step("no SetupComplete log at the share", str(_e)[:200])
 
-        log_step("the easyvm-agent")
-        async with budget(AGENT_BUDGET, "the easyvm-agent") as step:
+        # = THE AGENT, OVER THE VIRTIO-SERIAL PORT =====================================
+        #
+        # `vm.qga` is the daemon's one command for "talk to the guest's agent": it tries
+        # easyvm-agent's protocol first (length-prefixed frames, a job that blocks on the guest) and
+        # falls back to qemu-guest-agent's. `ping` says which replied, which is the fact this stage
+        # exists to establish.
+        log_step("the guest agent on the virtio-serial port")
+        async with budget(AGENT_BUDGET, "the guest agent") as step:
             while True:
                 try:
-                    r = await vm.agent("/healthz", timeout=20.0)
-                    if r.status == 200 and '"ok":true' in (r.output or "").replace(" ", ""):
-                        step.note("agent healthz: %s" % (r.output or "").strip())
+                    r = await vm.qga("ping", timeout=20.0)
+                    if r.status == 0 and "ok" in (r.output or ""):
+                        step.note("ping: %s" % (r.output or "").strip())
                         break
-                except Exception:  # noqa: BLE001 - a refused port means "not yet"
+                except Exception:  # noqa: BLE001 - a closed port means "not yet"
                     pass
                 await step.sleep(5)
-        log_step("the agent answered `/healthz`")
+        log_step("the agent answered `ping`")
 
         # = AND IT RUNS A COMMAND, WHICH IS THE WHOLE POINT =============================
         #
-        # `ver` is answered by every Windows with no arguments, no profile and no PATH. The agent
-        # runs `cmd.exe /c ver` because it detects Windows, and `code` is the command's own status.
-        log_step("`/exec` runs a command in the guest")
-        r = await vm.agent("/exec", body={"sh": "ver", "timeout": 60}, timeout=90.0)
-        if r.status != 200:
-            raise SystemExit("agent /exec answered HTTP %d: %r" % (r.status, (r.output or "")[:400]))
-        reply = json.loads(r.output)
-        if reply.get("code") != 0:
-            raise SystemExit("`ver` exited %r: %r" % (reply.get("code"), reply.get("stderr", "")[:400]))
-        out = (reply.get("stdout") or "").strip()
+        # `ver` is answered by every Windows with no arguments, no profile and no PATH. The command
+        # goes through the guest's own shell (`cmd.exe /c` on Windows), and the exit status is the
+        # command's own.
+        log_step("`exec ver` in the guest")
+        r = await vm.qga("exec ver", timeout=90.0)
+        if r.status != 0:
+            raise SystemExit("`exec ver` exited %d: %r" % (r.status, (r.output or "")[:400]))
+        out = (r.output or "").strip()
         if not out:
-            raise SystemExit("`ver` exited 0 but printed nothing: %r" % reply)
+            raise SystemExit("`exec ver` exited 0 but printed nothing")
         log_step("`ver` answered", out.splitlines()[0][:200])
+
     finally:
         await vm.stop()
