@@ -3,56 +3,58 @@
 
 = WHY THE SHARE AND NOT THE ANSWER CD ================================================
 
-An earlier attempt put `easyvm-agent.exe` and its token on the ANSWER CD and had a FirstLogonCommand
-copy them off it. TWO things were wrong with that, and both are measured:
+An earlier attempt put `easyvm-agent.exe` on the ANSWER CD and had a FirstLogonCommand copy it off.
+TWO things were wrong, both measured: a token (or any secret) on a published CD is a secret in a
+registry layer forever; and FirstLogonCommands run in the USER's session, where the CD's drive letter
+is a guess.
 
-  * A TOKEN ON A PUBLISHED CD IS A TOKEN IN A PUBLIC ARTIFACT. The answer CD is built once and
-    pushed to ghcr; a secret inside it is a secret in a registry layer, forever.
-  * THE ANSWER CD'S DRIVE LETTER IS A GUESS. FirstLogonCommands run in the user's session, where the
-    CD may or may not still be mounted at the letter the loop happens to probe.
+THE SHARE IS THE MECHANISM THIS REPOSITORY ALREADY USES. A Linux leg's boot oneshot fetches
+`<leg>-bootstrap.sh` from `http://172.30.0.1:8080/shared/...` at boot; the guest reaches the daemon
+on the bridge, and the file is written into the share BEFORE the guest boots. This does the same for
+the agent binary.
 
-THE SHARE IS THE MECHANISM THIS REPOSITORY ALREADY USES FOR EXACTLY THIS. A Linux leg's boot oneshot
-fetches `<leg>-bootstrap.sh` from `http://172.30.0.1:8080/shared/...` at boot; the guest reaches the
-daemon on the bridge, and the file is written into the share BEFORE the guest boots. This does the
-same for the agent binary, and the token is generated PER RUN and written to the share beside it -
-so it is never in a published artifact, and it changes every run.
+= WHERE THE BINARY COMES FROM: ghcr, LIKE EVERY OTHER INPUT ===========================
 
-= WHY THE GUEST CAN FETCH IT WITHOUT A BROWSER =========================================
+NOT github.com/releases. MEASURED on run 47042527933: the runner's container has no route to
+github.com, so `urlopen(releases...)` failed with `ConnectionResetError: [Errno 104] Connection reset
+by peer` and the leg died in its install stage. Every other input this project uses comes from ghcr,
+which the runner CAN reach, so the agent is published there too:
 
-Windows ships `certutil -urlcache -f`, which is a plain HTTP GET that needs no PowerShell profile, no
-browser and no GUI. `powershell -Command Invoke-WebRequest` would also do it, but it is slower to
-start and its failure mode is a window; `certutil` prints the bytes it wrote and exits 0.
+    easydev-org/easyvm-windows:easyvm-agent-windows
 
-= WHAT THE GUEST DOES WITH IT (in FirstLogonCommands, where the install is already complete) ==
-
-    1  download `easyvm-agent.exe` and `agent.token` from the share into C:\\ProgramData\\easyvm
-    2  `schtasks /create /sc onstart /ru SYSTEM /rl HIGHEST /tn EasyVMAgent` and `/run`
-
-A SCHEDULED TASK, NOT A SERVICE: easyvm-agent is a plain HTTP server with no Windows service
-control handler, so `sc create` would answer 1053 ("did not respond in a timely fashion"). An
-`AtStartup` task runs it in session 0 as SYSTEM, which is what it needs to run arbitrary commands,
-and it starts on every boot with no login and no console.
+one file, `application/vnd.easydev.artifact`, exactly the shape `pull-artifact.sh` reads. It is
+`easyvm-agent`'s `v0.1.0` Windows build, sha256-pinned in AGENT_SHA so a replaced tag is refused.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import pathlib
 import urllib.request
 
-# THE RELEASE THE BINARY COMES FROM. A tag, not `latest`: a guest that fetched `latest` would change
-# behaviour when the agent repo published, and a leg that passed yesterday would fail today for a
-# reason that has nothing to do with the leg. Bumping this is one line and one deliberate act.
-AGENT_VERSION = "v0.1.0"
-AGENT_URL = ("https://github.com/easydev-org/easyvm-agent/releases/download/%s/"
-             "easyvm-agent-windows-amd64.exe" % AGENT_VERSION)
+# THE TAG HOLDS THE AGENT'S v0.1.0 WINDOWS BUILD, unchanged. The digest is the SHA-256 of that file
+# as published by easydev-org/easyvm-agent, so a re-pushed tag with different bytes is refused here
+# rather than booted into a guest.
+AGENT_REPO = "easydev-org/easyvm-windows"
+AGENT_TAG = "easyvm-agent-windows"
+AGENT_SHA = "ea9cb1df83d66521b15abf394983e0e797f74d2d0ae123930c0ae0bfe1fa13ca"
+AGENT_NAME = "easyvm-agent-windows-amd64.exe"
 
 
-def _fetch(url: str) -> bytes:
-    """GET a URL, honouring the proxy env vars this runner has."""
-    req = urllib.request.Request(url, headers={"User-Agent": "easyvm-windows-prepare"})
-    with urllib.request.urlopen(req, timeout=180) as r:
-        return r.read()
+def _sha256(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def shell_pull(dest: pathlib.Path) -> bytes:
+    """Pull the agent through `.github/pull-artifact.sh`, which resumes and needs only ghcr."""
+    import subprocess
+    here = pathlib.Path(__file__).resolve().parent.parent
+    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-windows")
+    script = here / ".github" / "pull-artifact.sh"
+    subprocess.run(["sh", str(script), "ghcr.io", repo, AGENT_TAG, str(dest)],
+                   check=True, env=os.environ)
+    return dest.read_bytes()
 
 
 def stage_agent(work) -> tuple[str, str]:
@@ -71,14 +73,17 @@ def stage_agent(work) -> tuple[str, str]:
     value - no better than the boundary - or break every smoke. `EASYVM_AGENT_TOKEN`, when set,
     stages a token as well and the answer file sets it; nothing in this repository sets it today.
     """
-    name = "easyvm-agent-windows-amd64.exe"
-    token = os.environ.get("EASYVM_AGENT_TOKEN", "")
-
-    blob = _fetch(AGENT_URL)
+    work = pathlib.Path(work)
+    raw = work / (AGENT_NAME + ".tag")
+    blob = shell_pull(raw)
+    got = _sha256(blob)
+    if got != AGENT_SHA:
+        raise SystemExit("%s:%s is sha256:%s, the pin is sha256:%s"
+                         % (AGENT_REPO, AGENT_TAG, got, AGENT_SHA))
     if not blob.startswith(b"MZ"):
-        raise SystemExit("the agent download is %d bytes and does not start with 'MZ': %r"
-                         % (len(blob), blob[:16]))
-    digest = hashlib.sha256(blob).hexdigest()
+        raise SystemExit("%s does not start with 'MZ': %r - not a Windows executable"
+                         % (AGENT_NAME, blob[:16]))
+    token = os.environ.get("EASYVM_AGENT_TOKEN", "")
 
     # THE BASE IS `daemon:8080` HERE (the job's name for the daemon); the guest uses 172.30.0.1.
     base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080").rstrip("/")
@@ -90,9 +95,9 @@ def stage_agent(work) -> tuple[str, str]:
             if r.status not in (200, 201, 204):
                 raise SystemExit("share write of %s answered %d" % (fname, r.status))
 
-    put(name, blob)
+    put(AGENT_NAME, blob)
     if token:
         put("easyvm-agent.token", token.encode())
         print("  staged easyvm-agent.token (%d hex chars)" % len(token))
-    print("  staged %s (%d bytes, sha256:%s)" % (name, len(blob), digest[:16]))
-    return name, token
+    print("  staged %s (%d bytes, sha256:%s)" % (AGENT_NAME, len(blob), got[:16]))
+    return AGENT_NAME, token
