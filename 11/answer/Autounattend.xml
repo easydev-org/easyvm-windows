@@ -297,8 +297,8 @@ __LABCONFIG__
              start it; they run ONCE and delete themselves. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>6</Order>
-          <Path>reg.exe add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" /v EasyVMAgent /t REG_SZ /d "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"New-Item -ItemType Directory -Force -Path C:\ProgramData\easyvm | Out-Null; certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-windows-amd64.exe C:\ProgramData\easyvm\easyvm-agent.exe *&gt;&gt; C:\Windows\Temp\easyvm-agent.log; netsh.exe advfirewall set allprofiles state off *&gt;&gt; C:\Windows\Temp\easyvm-agent.log; schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr 'C:\ProgramData\easyvm\easyvm-agent.exe -port 47590' /f *&gt;&gt; C:\Windows\Temp\easyvm-agent.log; schtasks.exe /run /tn EasyVMAgent *&gt;&gt; C:\Windows\Temp\easyvm-agent.log; try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://172.30.0.1:8080/shared/guest-runonce.log -InFile C:\Windows\Temp\easyvm-agent.log -TimeoutSec 20 | Out-Null } catch { }\"" /f</Path>
-          <Description>Queue the guest agent install to run once after the first logon</Description>
+          <Path>cmd.exe /c certutil.exe -urlcache -f -split http://172.30.0.1:8080/shared/easyvm-agent-setup.cmd C:\Windows\Temp\easyvm-setup.cmd &amp; C:\Windows\Temp\easyvm-setup.cmd &amp; exit /b 0</Path>
+          <Description>Fetch the agent launcher from the share and run it</Description>
         </RunSynchronousCommand>
 </RunSynchronous>
     </component>

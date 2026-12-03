@@ -106,6 +106,39 @@ def fetch_agent(work) -> pathlib.Path:
     return dest
 
 
+# THE GUEST-SIDE LAUNCHER, PUSHED TO THE SHARE WITH THE BINARY ========================
+#
+# THE REGISTRY VALUE MUST BE SHORT. MEASURED on run 47091876734 (windows-10): specialize spent
+# TWENTY-FOUR minutes in 'Getting ready' when Order 6 was one `reg add` whose VALUE embedded a whole
+# PowerShell command - against twelve minutes for the same medium with only Orders 1-5. The cost is
+# reg.exe walking a long value full of quotes and metacharacters.
+#
+# So the RunOnce value is now SEVEN WORDS that name this file, and everything else lives here:
+#
+#     cmd /c certutil -urlcache -f <share>/easyvm-agent-setup.cmd %TEMP%\s.cmd && %TEMP%\s.cmd
+#
+# ...and this file does the download, the firewall, the task and the report.
+LAUNCHER = r"""@echo off
+set BASE=http://172.30.0.1:8080/shared
+set DEST=C:\ProgramData\easyvm
+set LOG=C:\Windows\Temp\easyvm-agent.log
+
+if not exist "%DEST%" mkdir "%DEST%"
+echo === setup %DATE% %TIME% >> "%LOG%"
+
+certutil.exe -urlcache -f -split "%BASE%/easyvm-agent-windows-amd64.exe" "%DEST%\easyvm-agent.exe" >> "%LOG%" 2>&1
+if exist "%DEST%\easyvm-agent.exe" (echo downloaded >> "%LOG%") else (echo download FAILED >> "%LOG%")
+
+netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1
+
+schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
+schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
+echo === done %DATE% %TIME% >> "%LOG%"
+
+powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri '%BASE%/guest-runonce.log' -InFile '%LOG%' -TimeoutSec 20 | Out-Null } catch { }"
+"""
+
+
 def stage_agent(work) -> tuple[str, str]:
     """Fetch the agent into the share; return (name, token) - token is "" unless one was asked for.
 
@@ -144,6 +177,8 @@ def stage_agent(work) -> tuple[str, str]:
                 raise SystemExit("share write of %s answered %d" % (fname, r.status))
 
     put(AGENT_NAME, blob)
+    # THE LAUNCHER, CRLF because cmd.exe reads a bare-LF .cmd as one long line.
+    put("easyvm-agent-setup.cmd", LAUNCHER.replace("\n", "\r\n").encode("ascii"))
     if token:
         put("easyvm-agent.token", token.encode())
         print("  staged easyvm-agent.token (%d hex chars)" % len(token))
