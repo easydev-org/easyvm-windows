@@ -57,7 +57,33 @@ def shell_pull(dest: pathlib.Path) -> bytes:
     return dest.read_bytes()
 
 
-def stage_agent(work) -> tuple[str, str]:
+def fetch_agent(work) -> pathlib.Path:
+    """Download the agent into `work` (the PREPARE stage, which has GITHUB_TOKEN and ghcr).
+
+    Returns the local path. The install stage calls `share_agent` with that path - it does NOT
+    download, because the walkthrough's shell has no GITHUB_TOKEN (MEASURED on run 47043211281:
+    `::error::GITHUB_TOKEN is empty; a private package needs it`, from inside pull-artifact.sh).
+    """
+    work = pathlib.Path(work)
+    dest = work / AGENT_NAME
+    if dest.exists() and _sha256(dest.read_bytes()) == AGENT_SHA:
+        print("  %s already fetched (sha256:%s)" % (AGENT_NAME, AGENT_SHA[:16]))
+        return dest
+    raw = work / (AGENT_NAME + ".tag")
+    blob = shell_pull(raw)
+    got = _sha256(blob)
+    if got != AGENT_SHA:
+        raise SystemExit("%s:%s is sha256:%s, the pin is sha256:%s"
+                         % (AGENT_REPO, AGENT_TAG, got, AGENT_SHA))
+    if not blob.startswith(b"MZ"):
+        raise SystemExit("%s does not start with 'MZ': %r - not a Windows executable"
+                         % (AGENT_NAME, blob[:16]))
+    dest.write_bytes(blob)
+    print("  fetched %s (%d bytes, sha256:%s)" % (AGENT_NAME, len(blob), got[:16]))
+    return dest
+
+
+def share_agent(work) -> tuple[str, str]:
     """Fetch the agent into the share; return (name, token) - token is "" unless one was asked for.
 
     `work` is the stage's work directory. The daemon's share is written over HTTP, exactly as
@@ -74,15 +100,14 @@ def stage_agent(work) -> tuple[str, str]:
     stages a token as well and the answer file sets it; nothing in this repository sets it today.
     """
     work = pathlib.Path(work)
-    raw = work / (AGENT_NAME + ".tag")
-    blob = shell_pull(raw)
+    local = work / AGENT_NAME
+    if not local.exists():
+        # NOT FETCHED YET - do it here. `GITHUB_TOKEN` is exported by stage-python.yml's walkthrough
+        # step, so this works inside the walkthrough; see that step's comment for the run that
+        # proved it did not before.
+        fetch_agent(work)
+    blob = local.read_bytes()
     got = _sha256(blob)
-    if got != AGENT_SHA:
-        raise SystemExit("%s:%s is sha256:%s, the pin is sha256:%s"
-                         % (AGENT_REPO, AGENT_TAG, got, AGENT_SHA))
-    if not blob.startswith(b"MZ"):
-        raise SystemExit("%s does not start with 'MZ': %r - not a Windows executable"
-                         % (AGENT_NAME, blob[:16]))
     token = os.environ.get("EASYVM_AGENT_TOKEN", "")
 
     # THE BASE IS `daemon:8080` HERE (the job's name for the daemon); the guest uses 172.30.0.1.
