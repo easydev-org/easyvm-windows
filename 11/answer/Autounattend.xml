@@ -399,8 +399,8 @@ __LABCONFIG__
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
           <Order>2</Order>
-          <Description>Register the agent as an AtStartup SYSTEM task and start it now</Description>
-          <CommandLine>cmd.exe /c schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &amp; schtasks.exe /run /tn EasyVMAgent</CommandLine>
+          <Description>Open the guest firewall for the agent port, then register and start the task</Description>
+          <CommandLine>cmd.exe /c netsh.exe advfirewall firewall add rule name=&quot;easyvm-agent&quot; dir=in action=allow protocol=TCP localport=47590 &amp; schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "C:\ProgramData\easyvm\easyvm-agent.exe -port 47590" /f &amp; schtasks.exe /run /tn EasyVMAgent</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>
