@@ -246,13 +246,28 @@ REM It also does not matter that Temp is cleaned eventually: the task copies not
 REM binary is re-downloadable from the share on any boot.
 if not exist "%DEST%" mkdir "%DEST%"
 
-certutil.exe -urlcache -f -split "%BASE%/easyvm-agent-windows-amd64.exe" "%DEST%\easyvm-agent.exe" >> "%LOG%" 2>&1
-if exist "%DEST%\easyvm-agent.exe" (echo downloaded >> "%LOG%") else (echo download FAILED >> "%LOG%")
+REM = POWERSHELL, NOT certutil =====================================================
+REM MEASURED TWICE (runs 47118999662 and 47131036070): `certutil -urlcache` answers
+REM     Access is denied.
+REM inside SetupComplete.cmd even when the destination is C:\Windows\Temp - because certutil stages
+REM the transfer through `%LOCALAPPDATA%\Microsoft\Windows\INetCache`, and SYSTEM has no user
+REM profile at this point in Setup. The line at the BOTTOM of this file then proves the network
+REM itself is fine: its `Invoke-WebRequest -Method Post` reaches the host share and this very log
+REM arrives there. So the download uses the same mechanism that already works.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing -Uri '%BASE%/easyvm-agent-windows-amd64.exe' -OutFile '%DEST%\easyvm-agent.exe' -TimeoutSec 120; 'downloaded' } catch { 'download FAILED: ' + $_.Exception.Message }" >> "%LOG%" 2>&1
+if exist "%DEST%\easyvm-agent.exe" (echo have-agent >> "%LOG%") else (echo no-agent >> "%LOG%")
 
 netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1
 
-schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
-schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
+REM ONLY REGISTER A TASK THAT HAS SOMETHING TO RUN. A task pointing at a file that failed to
+REM download is a task that fails silently on every boot, which is the failure mode this whole
+REM exercise has been trying to make visible.
+if exist "%DEST%\easyvm-agent.exe" (
+  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -port 47590" /f >> "%LOG%" 2>&1
+  schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
+) else (
+  echo no task: the agent is not on disk >> "%LOG%"
+)
 echo === done %DATE% %TIME% >> "%LOG%"
 
 powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri '%BASE%/guest-setupcomplete.log' -InFile '%LOG%' -TimeoutSec 20 | Out-Null } catch { }"
