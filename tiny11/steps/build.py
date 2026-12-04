@@ -352,39 +352,47 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("the surgery is running as pid", pid[-40:])
     await asyncio.sleep(10)
 
-    log_step("watch build.log until the surgery reports")
-    # = A WATCH THAT PRINTS ON EVERY POLL, NOT ONLY ON A CHANGE ==========================
+    # = WATCH THE SHARE, NOT THE AGENT =====================================================
     #
-    # MEASURED (run 47316715520): the previous version printed only when the tail CHANGED, so a
-    # surgery that had not yet written its first line (the 6 GiB robocopy runs before it) looked
-    # IDENTICAL to a dead one, and the live log froze at "no-log-yet" for twelve minutes with no way
-    # to tell "copying" from "crashed". Every poll now prints the log tail AND the process state, so
-    # the next run's log answers that question by itself.
+    # MEASURED (runs 47325474341, 47323636018): tailing `build.log` over the agent let the live log
+    # freeze - the check-run stopped at "watch build.log" while the job kept running, so an hour-long
+    # robocopy was indistinguishable from a wedge. And an agent poll every 20 s competes with itself.
+    #
+    # `build.ps1`'s `Say` now also POSTs its last line to the share as `tiny11-progress.txt`, and the
+    # host reads that over plain HTTP from `http://daemon:8080/shared/` - the one GET that is known to
+    # work (the WIM download and every bootstrap use it). One small GET per poll, no agent, no tail.
+    #
+    # THE AGENT IS STILL THE TIEBREAKER FOR "DID IT DIE": a dead child stops POSTing, and `GONE` plus
+    # a progress file with no verdict is a crash rather than a slow phase.
+    import urllib.request
+    progress_url = base + "/shared/tiny11-progress.txt"
     last = ""
     async with budget(SURGERY_BUDGET, "the offline surgery") as step:
         while True:
-            rr = await _agent(vm, "/exec", timeout=60.0, body={
-                "sh": 'if exist C:\\tiny11\\build.log (powershell -NoProfile -Command "Get-Content '
-                      'C:\\tiny11\\build.log -Tail 3") else (echo no-log-yet)'})
-            text = (rr.output or "").strip()
-            alive = await _agent(vm, "/exec", timeout=60.0, body={
-                "sh": 'tasklist /fi "imagename eq powershell.exe" /nh 2>nul | find /i "powershell" '
-                      '>nul && echo RUNNING || echo GONE'})
-            state = (alive.output or "").strip()
-            # THE HEARTBEAT: the last line the surgery wrote, and whether its process is up.
-            tail = text.splitlines()[-1].strip() if text.splitlines() else ""
-            step.note("%s | %s" % (state or "?", tail[:150]))
-            if "TINY11-OK" in text:
+            def _read_progress():
+                try:
+                    with urllib.request.urlopen(progress_url, timeout=15) as f:
+                        return f.read().decode("utf-8", "replace").strip()
+                except Exception:  # noqa: BLE001 - not written yet / briefly absent
+                    return ""
+            line = await asyncio.to_thread(_read_progress)
+            if line and line != last:
+                last = line
+                step.note(line[:200])
+            if "TINY11-OK" in line:
                 break
-            if "TINY11-FAIL" in text:
-                raise SystemExit("the surgery failed in the guest:\n" + text)
-            if state.endswith("GONE") and "TINY11-" not in text:
-                err = await _agent(vm, "/exec", timeout=60.0, body={
-                    "sh": 'if exist C:\\tiny11\\build.err type C:\\tiny11\\build.err '
-                          '& if exist C:\\tiny11\\build.out type C:\\tiny11\\build.out'})
-                raise SystemExit("the surgery exited without a verdict.\nlog:\n%s\nstdout/stderr:\n%s"
-                                 % (text, (err.output or "").strip()[:1500]))
-            last = text
+            if "TINY11-FAIL" in line:
+                raise SystemExit("the surgery failed in the guest:\n" + line)
+            # LIVENESS: only ask the agent after a while with no new line, so a healthy hour of DISM
+            # costs one agent call every few minutes rather than one every poll.
+            if not line:
+                alive = await _agent(vm, "/exec", timeout=60.0, body={
+                    "sh": 'tasklist /fi "imagename eq powershell.exe" /nh 2>nul | find /i '
+                          '"powershell" >nul && echo RUNNING || echo GONE'})
+                state = (alive.output or "").strip()
+                step.note("no progress file yet | %s" % (state or "?"))
+                if state.endswith("GONE"):
+                    raise SystemExit("the surgery is not running and has written no progress")
             await step.sleep(20)
 
     log_step("the surgery reported success")

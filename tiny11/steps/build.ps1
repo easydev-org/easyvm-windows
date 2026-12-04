@@ -73,10 +73,30 @@ New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
 $Log = Join-Path $Scratch "build.log"
 Remove-Item -Path $Log -Force -ErrorAction SilentlyContinue
 
+# = SAY WRITES THE LOCAL LOG AND ALSO MIRRORS IT TO THE HOST SHARE ===================
+#
+# MEASURED (runs 47325474341, 47323636018 ...): the host's `build.log` tail over the agent froze - the
+# check-run stopped at "watch build.log" while the job kept running, so the leg could not tell a
+# long robocopy from a wedge. A guest that writes only to its OWN disk is a guest whose progress the
+# host sees only through a channel that can lag.
+#
+# SO EVERY `Say` ALSO PUTS THE LAST LINE WHERE THE HOST CAN GET IT WITHOUT THE AGENT: the daemon
+# serves `$HOME/shared` as HTTP, the guest can POST into it, and the host GETs it from
+# `http://daemon:8080/shared/`. `tiny11-progress.txt` is that one line; `tail` on the host is a GET.
+#
+# THE POST IS BEST EFFORT: a share that is briefly unreachable must not kill the surgery, so its exit
+# status is ignored. The SAME loop that wrote build.log keeps working if this does nothing.
+$script:ShareUrl = $ShareUrl
 function Say([string]$m) {
     $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m
     Add-Content -Path $Log -Value $line
     Write-Host $line
+    try {
+        $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+        $tmp = Join-Path $Scratch "progress.txt"
+        Set-Content -Path $tmp -Value $line -Encoding ASCII
+        & $curl "-fsS" "--max-time" "15" "-T" $tmp ($script:ShareUrl + "tiny11-progress.txt") 2>&1 | Out-Null
+    } catch { }
 }
 
 function Fail([string]$m) {
