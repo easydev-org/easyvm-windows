@@ -42,11 +42,11 @@ permissions:
 
 jobs:
   smoke:
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc4
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc5
     secrets: inherit
     with:
-      daemon_image_tag: v0.0.5-rc4
-      client_image_tag: v0.0.5-rc4
+      daemon_image_tag: v0.0.5-rc5
+      client_image_tag: v0.0.5-rc5
       group: windows-smoke-qga-${{ inputs.from_tag }}
       disks_repository: ${{ inputs.disks_repository }}
       disk_gb: ${{ inputs.disk_gb }}
