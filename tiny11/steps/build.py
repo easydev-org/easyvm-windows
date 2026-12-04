@@ -187,13 +187,32 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
         step.note("qemu answered")
     await walk.record(vm, work)
 
-    # = THE GUEST IS UP WHEN THE SCREEN IS PHOTOGRAPHED, NOT READ =========================
+    # = THE GUEST IS UP WHEN EITHER A LIGHT SCREEN OR THE AGENT SAYS SO =====================
     #
-    # The same test the smoke uses: firmware is a dark frame (mean 0.4..1.2), an installed Windows
-    # desktop is a light one (139.4). No OCR - a desktop has no word for "desktop".
-    log_step("wait for the builder's own screen")
+    # = A BLANKED DESKTOP IS STILL A BOOTED DESKTOP, AND WAITING FOR A PICTURE MISSED IT ====
+    #
+    # MEASURED (run 47323636018): the builder reached a desktop (other runs of this same disk read
+    # mean 140.8 at this point) and then the idle session BLANKED, so the frame went to mean 0.0 and
+    # stayed there. A wait that requires a LIGHT frame would spend its whole 20-minute budget on a
+    # guest that had been up for minutes - the desktop-blanking failure the smoke's notes warn about.
+    #
+    # SO THE AGENT IS THE TIEBREAKER, NOT ONLY THE SCREEN. `vm.agent("/healthz")` needs the guest's
+    # userland and its network, which is a stronger "it booted" than any pixel. The screen is still
+    # polled - a light frame is the FAST path - but a dark frame no longer blocks: the agent is tried
+    # every poll too, and the first of the two to answer ends the wait.
+    log_step("wait for the builder: a light screen OR the agent")
+    agent_up = False
     async with budget(BOOT_BUDGET, "the builder to start") as step:
         while True:
+            # THE AGENT FIRST: it is the signal that survives a blanked screen.
+            try:
+                hr = await vm.agent("/healthz", timeout=15.0)
+                if getattr(hr, "status", None) == 200:
+                    agent_up = True
+                    step.note("the builder's agent answers (healthz 200)")
+                    break
+            except Exception:  # noqa: BLE001 - not adopted yet is "not up yet", retried by the loop
+                pass
             frame = await vm.screenshot()
             import io
             import numpy as np
@@ -203,12 +222,15 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
             if mean > 60.0:
                 step.note("the builder is drawing its own screen (mean %.1f)" % mean)
                 break
-            step.note("waiting for the builder: the screen is dark (mean %.1f)" % mean)
+            step.note("waiting for the builder (screen mean %.1f, agent not up yet)" % mean)
             await step.sleep(10)
 
-    log_step("the builder's agent, over the reverse channel")
-    r = await _agent(vm, "/healthz", timeout=AGENT_BUDGET)
-    log_step("the agent answered `/healthz`", (r.output or "").strip()[:120])
+    if agent_up:
+        log_step("the builder's agent answered during the boot wait")
+    else:
+        log_step("the builder's agent, over the reverse channel")
+        r = await _agent(vm, "/healthz", timeout=AGENT_BUDGET)
+        log_step("the agent answered `/healthz`", (r.output or "").strip()[:120])
 
     # = STAGE THE SCRIPT AND ITS CONFIG INTO THE GUEST ==================================
     #
