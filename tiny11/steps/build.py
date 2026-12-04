@@ -199,42 +199,58 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     # = STAGE THE SCRIPT AND ITS CONFIG INTO THE GUEST ==================================
     #
-    # `C:\tiny11` is the scratch root, and it is WRITTEN THROUGH THE AGENT rather than through the
-    # share: the share is a read channel for a guest that has no credentials, and the two files here
-    # are small. The PowerShell is base64'd into a `-EncodedCommand` so that no quoting survives
-    # between cmd.exe, PowerShell and the agent unchanged - a script that is 900 lines of `$` and
-    # quotes is exactly what a shell-in-shell loses characters in.
-    import base64
-    ps = script.read_text(encoding="utf-8")
-    # = UTF-8 BYTES, NOT UTF-16LE, BECAUSE THE FILE HAS NO BOM ==============================
+    # = THE SCRIPT GOES IN THE SHARE, BECAUSE cmd.exe REFUSES A LONG LINE =================
     #
-    # MEASURED: `[IO.File]::WriteAllBytes` writes exactly what it is given, and PowerShell 5.1 reads a
-    # `.ps1` as UTF-16 ONLY when it carries a BOM; without one it decodes as the ANSI code page, so a
-    # UTF-16LE blob would reach the parser as NUL-interleaved garbage and fail on line 1. The script is
-    # pure ASCII, so UTF-8 is byte-identical to ASCII and reads correctly every time.
-    assert ps.isascii(), "build.ps1 gained non-ASCII text; that changes the encoding decision"
-    blob = base64.b64encode(ps.encode("utf-8")).decode("ascii")
+    # MEASURED (run 47307548295): staging 33 KiB of PowerShell as a base64 argument to a single
+    # `/exec` HUNG. cmd.exe's command line is capped at 8191 characters and the base64 of 33 KiB is
+    # ~44 000 - so the command was truncated mid-argument and the shell waited on an unterminated
+    # quote. There is no `-EncodedCommand` shape that fits a whole script in one command line, and
+    # writing it in chunks is a protocol nobody wants to debug.
+    #
+    # THE SHARE IS THE CHANNEL THIS SCRIPT WAS ALREADY USING, AND IT IS BIDIRECTIONAL NOW. The daemon
+    # serves `$HOME/shared` at `http://172.30.0.1:8080/shared/` to the guest and at
+    # `http://daemon:8080/shared/` to this job, and accepts a POST of any size (streamed to a temp
+    # file then renamed - the same endpoint `stage-python.yml` uses for bootstraps). So:
+    #
+    #     this job   POST the PowerShell and the config to /shared/
+    #     the guest  curl them to C:\tiny11, which is four short commands
+    #
+    # The download is `curl.exe`, present on every Windows since 1803 - and this builder is Windows
+    # 11. No base64, no quoting, no length limit.
+    import urllib.request
+    base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080").rstrip("/")
+    ps_bytes = script.read_bytes()
+
+    def _put(name: str, data: bytes) -> None:
+        req = urllib.request.Request(base + "/shared/" + name, data=data, method="POST",
+                                     headers={"Content-Type": "application/octet-stream"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            if r.status not in (200, 201, 204):
+                raise SystemExit("share write of %s answered %d" % (name, r.status))
+
     cfg = json.dumps({"profile": profile, "want": os.environ.get("tiny11_want", "Windows 11 Pro"),
                       "share_url": "http://172.30.0.1:8080/shared/"}).encode()
-    cfg64 = base64.b64encode(cfg).decode("ascii")
+    log_step("stage the surgery into the share", "build.ps1 %d KiB, config %d bytes"
+             % (len(ps_bytes) // 1024, len(cfg)))
+    await asyncio.to_thread(_put, "tiny11-build.ps1", ps_bytes)
+    await asyncio.to_thread(_put, "tiny11-config.json", cfg)
 
-    log_step("stage build.ps1 into the builder", "%d KiB of PowerShell" % (len(ps) // 1024))
-    # THE *CONFIG* AND THE *SCRIPT* GO IN ONE CALL EACH, AND THE SCRIPT IS FIRST: the config is what
-    # the script reads, and a script that starts before its config exists would build the default
-    # profile rather than the one asked for.
-    r = await _agent(vm, "/exec", timeout=300.0, body={
-        "sh": 'powershell -NoProfile -Command "[IO.File]::WriteAllBytes(\'C:\\tiny11\\build.ps1\', '
-              '[Convert]::FromBase64String(\'%s\')); (Get-Item C:\\tiny11\\build.ps1).Length"' % blob})
+    # THE GUEST FETCHES THEM WITH `curl.exe`, WHICH WRITES THE BYTES VERBATIM - no shell re-reads them,
+    # so the PowerShell stays ASCII and the config stays JSON. Two downloads and a directory, each a
+    # short command with no embedded content (the 8191-character limit is the reason this is not one
+    # base64 argument - see above).
+    log_step("fetch the surgery into the builder from the share")
+    share = "http://172.30.0.1:8080/shared/"
+    fetch = (
+        "if not exist C:\\tiny11 mkdir C:\\tiny11"
+        " && curl.exe -fsS " + share + "tiny11-build.ps1 -o C:\\tiny11\\build.ps1"
+        " && curl.exe -fsS " + share + "tiny11-config.json -o C:\\tiny11\\config.json"
+        " && dir C:\\tiny11"
+    )
+    r = await _agent(vm, "/exec", timeout=180.0, body={"sh": fetch})
     if r.status != 0:
-        raise SystemExit("staging build.ps1 failed: %r" % (r.output or "")[:400])
-    log_step("build.ps1 is on the builder", (r.output or "").strip()[-80:])
-
-    r = await _agent(vm, "/exec", timeout=120.0, body={
-        "sh": 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force C:\\tiny11 | Out-Null; '
-              'Set-Content -Encoding ASCII C:\\tiny11\\config.json ([Text.Encoding]::UTF8.GetString('
-              '[Convert]::FromBase64String(\'%s\'))); (Get-Item C:\\tiny11\\config.json).Length"' % cfg64})
-    if r.status != 0:
-        raise SystemExit("staging config.json failed: %r" % (r.output or "")[:400])
+        raise SystemExit("fetching the surgery into the builder failed: %r" % (r.output or "")[:500])
+    log_step("the surgery is on the builder", (r.output or "").strip()[-160:])
 
     # = START IT DETACHED, THEN WATCH ITS LOG ===========================================
     #
@@ -287,8 +303,7 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # The guest PUT it into the daemon's share; this job reaches the same directory as
     # `http://daemon:8080/shared/...`, which is the one address that is true in both containers.
     # STREAMED, because it is a few gigabytes and `urlopen(...).read()` would hold it in RAM.
-    import urllib.request
-    base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080").rstrip("/")
+    # `urllib.request` and `base` are already in scope from the staging block above.
     dest = work / "tiny11-install.wim"
     log_step("download the serviced install.wim from the share")
     async with budget(UPLOAD_BUDGET, "the serviced WIM") as step:
