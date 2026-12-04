@@ -254,16 +254,32 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     # = START IT DETACHED, THEN WATCH ITS LOG ===========================================
     #
-    # THE SURGERY IS 45-90 MINUTES and an `/exec` is ONE request: holding it open for that long
-    # makes the agent's own job table the only thing keeping the leg alive, and a single dropped
-    # frame on the reverse channel loses the run. `start "" /b` starts it and returns, so the
-    # control channel stays free to read the progress the script is writing to a file.
+    # THE SURGERY IS 45-90 MINUTES and an `/exec` is ONE request: holding it open for that long makes
+    # the agent's job table the only thing keeping the leg alive, and a single dropped frame on the
+    # reverse channel loses the run. So the surgery is started and the control channel reads its log.
+    #
+    # = `Start-Process`, NOT `start "" /b`, AND THE DIFFERENCE COST A RUN ==================
+    #
+    # MEASURED (run 47310070156): `start "" /b powershell ...` under `cmd /c` makes the child INHERIT
+    # cmd's stdout/stderr PIPE. `cmd /c` does not reach EOF until every holder of that pipe closes it -
+    # and the surgery runs for an hour - so the agent's `/exec` JOB never reported "exited" and the
+    # call timed out at 60 s with the surgery actually having started. `Start-Process` gives the child
+    # its OWN console (no inherited pipe), so the launch returns at once and the agent sees the job end.
+    #
+    # ITS OUTPUT IS REDIRECTED TO A FILE ANYWAY, because the guest has no console to draw on: the
+    # script's own `Say` already writes `C:\tiny11\build.log`, and the redirect catches the PowerShell
+    # banner and a fatal parser error that happens before the first `Say`.
     log_step("start the offline surgery (detached)")
-    r = await _agent(vm, "/exec", timeout=60.0, body={
-        "sh": 'start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File C:\\tiny11\\build.ps1'})
+    launch = (
+        'powershell -NoProfile -Command "Start-Process -FilePath powershell.exe '
+        "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\\tiny11\\build.ps1' "
+        '-RedirectStandardOutput C:\\tiny11\\build.out -RedirectStandardError C:\\tiny11\\build.err '
+        '-WindowStyle Hidden"'
+    )
+    r = await _agent(vm, "/exec", timeout=120.0, body={"sh": launch})
     if r.status != 0:
         raise SystemExit("could not start build.ps1: %r" % (r.output or "")[:400])
-    await asyncio.sleep(5)
+    await asyncio.sleep(8)
 
     log_step("watch build.log until the surgery reports")
     last = ""
@@ -292,8 +308,16 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 "sh": 'tasklist /fi "imagename eq powershell.exe" /nh 2>nul | find /i "powershell" '
                       '>nul && echo RUNNING || echo GONE'})
             state = (alive.output or "").strip()
-            if state.endswith("GONE") and "no-log-yet" not in text and "TINY11-" not in text:
-                raise SystemExit("the surgery process is gone without a verdict; last log:\n" + text)
+            if state.endswith("GONE") and "TINY11-" not in text:
+                # = THE PARSE ERROR IS IN build.err, AND IT IS THE WHOLE DIAGNOSIS =============
+                #
+                # A syntax error kills the child on line 1, before the first `Say`, so build.log is
+                # empty - and the message a person needs is the ONE LINE build.err already holds. Read
+                # it here so the failure names the line instead of "the process is gone".
+                err = await _agent(vm, "/exec", timeout=60.0, body={
+                    "sh": 'if exist C:\tiny11\build.err type C:\tiny11\build.err'})
+                raise SystemExit("the surgery exited without a verdict.\nlog:\n%s\nstderr:\n%s"
+                                 % (text, (err.output or "").strip()[:1200]))
             await step.sleep(15)
 
     log_step("the surgery reported success")
