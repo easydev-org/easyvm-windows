@@ -91,11 +91,23 @@ function Say([string]$m) {
     $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m
     Add-Content -Path $Log -Value $line
     Write-Host $line
+    # = THE MIRROR MUST NOT SLOW THE SURGERY =============================================
+    #
+    # MEASURED (run 47343557833): the mirror was a SYNCHRONOUS `curl -T` inside Say, and during the
+    # Appx loop - one Say per package, ~1 s of curl each - it serialised the surgery behind its own
+    # logging. `Start-Job` fires the POST and Say returns immediately; a mirror that is late or fails
+    # costs nothing, because build.log (written every call, above) is the durable record.
     try {
         $curl = Join-Path $env:SystemRoot "System32\curl.exe"
-        $tmp = Join-Path $Scratch "progress.txt"
+        $tmp = Join-Path $Scratch ("progress-" + [guid]::NewGuid().ToString("N").Substring(0,6) + ".txt")
         Set-Content -Path $tmp -Value $line -Encoding ASCII
-        & $curl "-fsS" "--max-time" "15" "-T" $tmp ($script:ShareUrl + "tiny11-progress.txt") 2>&1 | Out-Null
+        Start-Job -ScriptBlock {
+            param($c, $t, $u)
+            & $c "-fsS" "--max-time" "20" "-T" $t $u 2>&1 | Out-Null
+            Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+        } -ArgumentList $curl, $tmp, ($script:ShareUrl + "tiny11-progress.txt") | Out-Null
+        # KEEP THE JOB TABLE TIDY: completed fire-and-forget jobs are reaped here.
+        Get-Job | Where-Object { $_.State -eq "Completed" } | Remove-Job -Force -ErrorAction SilentlyContinue
     } catch { }
 }
 

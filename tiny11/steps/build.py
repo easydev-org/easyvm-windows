@@ -378,7 +378,11 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
             line = await asyncio.to_thread(_read_progress)
             if line and line != last:
                 last = line
+                # BOTH: `step.note` carries it in the StepTimeout's "last seen", and `log_step` writes a
+                # durable line to the JOB's own stdout, which survives a log-stream that freezes - the
+                # failure that made the previous run look stuck.
                 step.note(line[:200])
+                log_step("surgery", line[:200])
             if "TINY11-OK" in line:
                 break
             if "TINY11-FAIL" in line:
