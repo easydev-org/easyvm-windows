@@ -153,13 +153,13 @@ Say ("=== tiny11 build: profile=$BuildProfile want='$Want' scratch=$Scratch")
 # liveness check for that, but a verdict is a far better diagnosis than "the process is gone". Only a
 # catch sees a method-invocation exception; `-ErrorAction` does not.
 try {
-# ---- 0. free space, because a WIM surgery needs ~25 GB and a failure here is opaque otherwise
-$c = Get-PSDrive C
-Say ("  C: free {0:N1} GiB of {1:N1} GiB" -f ($c.Free / 1GB), (($c.Free + $c.Used) / 1GB))
-if ($c.Free -lt 18GB) { Fail ("C: has only {0:N1} GiB free; the copy, the mount and the export need about 18" -f ($c.Free / 1GB)) }
+    # ---- 0. free space, because a WIM surgery needs ~25 GB and a failure here is opaque otherwise
+    $c = Get-PSDrive C
+    Say ("  C: free {0:N1} GiB of {1:N1} GiB" -f ($c.Free / 1GB), (($c.Free + $c.Used) / 1GB))
+    if ($c.Free -lt 18GB) { Fail ("C: has only {0:N1} GiB free; the copy, the mount and the export need about 18" -f ($c.Free / 1GB)) }
 
-# ---- 1. find the medium
-if (-not $IsoDrive) {
+    # ---- 1. find the medium
+    if (-not $IsoDrive) {
     foreach ($letter in "DEFGHIJKLMNOPQRSTUVWXYZ".ToCharArray()) {
         $candidate = "${letter}:"
         if (Test-Path "$candidate\sources\install.wim") { $IsoDrive = $candidate; break }
