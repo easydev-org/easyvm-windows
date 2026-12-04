@@ -140,24 +140,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             except Exception as _e:  # noqa: BLE001
                 log_step("no SetupComplete log at the share", str(_e)[:200])
 
-        # = THE AGENT, OVER THE VIRTIO-SERIAL PORT =====================================
+        # = THE AGENT, OVER THE REVERSE CONNECTION =====================================
         #
-        # `vm.qga` is the daemon's one command for "talk to the guest's agent": it tries
-        # easyvm-agent's protocol first (length-prefixed frames, a job that blocks on the guest) and
-        # falls back to qemu-guest-agent's. `ping` says which replied, which is the fact this stage
-        # exists to establish.
-        log_step("the guest agent on the virtio-serial port")
+        # THE GUEST DIALS OUT. Under NAT the daemon cannot open a connection INTO the guest, so the
+        # daemon listens on the bridge (172.30.0.1:47590) and the guest's agent connects to it at boot
+        # with `-connect`. `vm.agent("/healthz")` is that channel: it goes through the daemon to the
+        # adopted connection, and there is no port on the guest for anyone to dial.
+        log_step("the guest agent, over the reverse channel")
         async with budget(AGENT_BUDGET, "the guest agent") as step:
             while True:
                 try:
-                    r = await vm.qga("ping", timeout=20.0)
-                    if r.status == 0 and "ok" in (r.output or ""):
-                        step.note("ping: %s" % (r.output or "").strip())
+                    r = await vm.agent("/healthz", timeout=20.0)
+                    if r.status == 200:
+                        step.note("healthz: %s" % (r.output or "").strip())
                         break
-                except Exception:  # noqa: BLE001 - a closed port means "not yet"
+                except Exception:  # noqa: BLE001 - no adopted connection yet means "not yet"
                     pass
                 await step.sleep(5)
-        log_step("the agent answered `ping`")
+        log_step("the agent answered `/healthz`")
 
         # = AND IT RUNS A COMMAND, WHICH IS THE WHOLE POINT =============================
         #
@@ -165,7 +165,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # goes through the guest's own shell (`cmd.exe /c` on Windows), and the exit status is the
         # command's own.
         log_step("`exec ver` in the guest")
-        r = await vm.qga("exec ver", timeout=90.0)
+        r = await vm.agent("/exec", body={"sh": "ver"}, timeout=90.0)
         if r.status != 0:
             raise SystemExit("`exec ver` exited %d: %r" % (r.status, (r.output or "")[:400]))
         out = (r.output or "").strip()

@@ -254,7 +254,10 @@ REM the transfer through `%LOCALAPPDATA%\Microsoft\Windows\INetCache`, and SYSTE
 REM profile at this point in Setup. The line at the BOTTOM of this file then proves the network
 REM itself is fine: its `Invoke-WebRequest -Method Post` reaches the host share and this very log
 REM arrives there. So the download uses the same mechanism that already works.
-REM = THE VIRTIO-SERIAL DRIVER FIRST, OR THE AGENT HAS NO PORT TO OPEN =============
+REM = THE VIRTIO-SERIAL DRIVER IS NO LONGER REQUIRED, AND THE STEP STAYS HARMLESS ====
+REM The agent reaches the host over `-connect` now (TCP, guest dials out), so it does not open the
+REM virtio-serial port. Installing vioser anyway costs nothing and keeps a guest that is switched to
+REM `-virtio-serial` later working; pnputil answers "up-to-date" and exits 0.
 REM `\\.\Global\org.easyvm.agent.0` IS CREATED BY vioserial. Without the driver the name does not
 REM exist, CreateFile answers "the system cannot find the file specified", and the agent exits - while
 REM the scheduled task still reports SUCCESS, because the TASK started, not the process.
@@ -281,7 +284,7 @@ REM ONLY REGISTER A TASK THAT HAS SOMETHING TO RUN. A task pointing at a file th
 REM download is a task that fails silently on every boot, which is the failure mode this whole
 REM exercise has been trying to make visible.
 if exist "%DEST%\easyvm-agent.exe" (
-  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -virtio-serial" /f >> "%LOG%" 2>&1
+  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -connect 172.30.0.1:47590" /f >> "%LOG%" 2>&1
   schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
 ) else (
   echo no task: the agent is not on disk >> "%LOG%"

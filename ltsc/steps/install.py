@@ -695,16 +695,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             reply = None
             for _try in range(18):
                 try:
-                    reply = await vm.qga("ping", timeout=10.0)
-                    if reply.status == 0:
+                    reply = await vm.agent("/healthz", timeout=10.0)
+                    if getattr(reply, "status", None) == 200:
                         break
                 except Exception:  # noqa: BLE001
                     reply = None
                 await asyncio.sleep(5)
-            log_step("agent ping", "%r %r" % (getattr(reply, "status", None),
-                                              (getattr(reply, "output", "") or "")[:160]))
-            if reply is not None and reply.status == 0:
-                ex = await vm.qga("exec ver", timeout=60.0)
+            log_step("agent healthz", "%r %r" % (getattr(reply, "status", None),
+                                                 (getattr(reply, "output", "") or "")[:160]))
+            if reply is not None and getattr(reply, "status", None) == 200:
+                ex = await vm.agent("/exec", body={"sh": "ver"}, timeout=60.0)
                 log_step("agent exec ver", "%d %r" % (ex.status, (ex.output or "")[:200]))
         except Exception as _e:  # noqa: BLE001 - the publish decision is separate, see above
             log_step("the agent did not answer (the disk is still publishable)", str(_e)[:300])
