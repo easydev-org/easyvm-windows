@@ -288,11 +288,21 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # script's own `Say` already writes `C:\tiny11\build.log`, and the redirect catches the PowerShell
     # banner and a fatal parser error that happens before the first `Say`.
     log_step("start the offline surgery (detached)")
+    # = `-WindowStyle Hidden` IS NOT USED: IT NEEDS A WINDOW STATION ======================
+    #
+    # MEASURED (run 47316715520): the launch returned 0 but build.ps1 never wrote its first line,
+    # while `tasklist` still saw a powershell. `-WindowStyle` makes Start-Process ask for a window,
+    # and easyvm-agent runs as a SYSTEM AtStartup task with NO interactive window station - so the
+    # child is created into a station that cannot host a window and dies before it runs a line, while
+    # a transient powershell (the looking-up one) lingers in tasklist. Without `-WindowStyle`, the
+    # child is a plain hidden-console process with redirected stdio, which does not need a station.
+    #
+    # THE REDIRECTS STAY: they capture the PowerShell banner and, crucially, a PARSE ERROR, which
+    # happens before build.ps1's own first `Say` and would otherwise leave build.log empty.
     launch = (
         'powershell -NoProfile -Command "Start-Process -FilePath powershell.exe '
         "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\\tiny11\\build.ps1' "
-        '-RedirectStandardOutput C:\\tiny11\\build.out -RedirectStandardError C:\\tiny11\\build.err '
-        '-WindowStyle Hidden"'
+        '-RedirectStandardOutput C:\\tiny11\\build.out -RedirectStandardError C:\\tiny11\\build.err"'
     )
     r = await _agent(vm, "/exec", timeout=120.0, body={"sh": launch})
     if r.status != 0:
@@ -300,6 +310,13 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await asyncio.sleep(8)
 
     log_step("watch build.log until the surgery reports")
+    # = A WATCH THAT PRINTS ON EVERY POLL, NOT ONLY ON A CHANGE ==========================
+    #
+    # MEASURED (run 47316715520): the previous version printed only when the tail CHANGED, so a
+    # surgery that had not yet written its first line (the 6 GiB robocopy runs before it) looked
+    # IDENTICAL to a dead one, and the live log froze at "no-log-yet" for twelve minutes with no way
+    # to tell "copying" from "crashed". Every poll now prints the log tail AND the process state, so
+    # the next run's log answers that question by itself.
     last = ""
     async with budget(SURGERY_BUDGET, "the offline surgery") as step:
         while True:
@@ -307,36 +324,25 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 "sh": 'if exist C:\\tiny11\\build.log (powershell -NoProfile -Command "Get-Content '
                       'C:\\tiny11\\build.log -Tail 3") else (echo no-log-yet)'})
             text = (rr.output or "").strip()
-            if text and text != last:
-                last = text
-                for line in text.splitlines()[-3:]:
-                    step.note(line.strip()[:200])
-            if "TINY11-OK" in text:
-                break
-            if "TINY11-FAIL" in text:
-                raise SystemExit("the surgery failed in the guest:\n" + text)
-            # = A DEAD CHILD IS NOT A SLOW ONE ==================================================
-            #
-            # MEASURED SHAPE OF THE FAILURE THIS PREVENTS: a parse error in build.ps1 kills the
-            # PowerShell process on line 1, so nothing ever writes TINY11-FAIL and this loop would
-            # wait out its full budget on a log that says `no-log-yet` forever. `tasklist` is the
-            # fact that separates "still working" from "already dead": after the first log line the
-            # process MUST be running, and if it is not and the log is not OK/FAIL, it crashed.
             alive = await _agent(vm, "/exec", timeout=60.0, body={
                 "sh": 'tasklist /fi "imagename eq powershell.exe" /nh 2>nul | find /i "powershell" '
                       '>nul && echo RUNNING || echo GONE'})
             state = (alive.output or "").strip()
+            # THE HEARTBEAT: the last line the surgery wrote, and whether its process is up.
+            tail = text.splitlines()[-1].strip() if text.splitlines() else ""
+            step.note("%s | %s" % (state or "?", tail[:150]))
+            if "TINY11-OK" in text:
+                break
+            if "TINY11-FAIL" in text:
+                raise SystemExit("the surgery failed in the guest:\n" + text)
             if state.endswith("GONE") and "TINY11-" not in text:
-                # = THE PARSE ERROR IS IN build.err, AND IT IS THE WHOLE DIAGNOSIS =============
-                #
-                # A syntax error kills the child on line 1, before the first `Say`, so build.log is
-                # empty - and the message a person needs is the ONE LINE build.err already holds. Read
-                # it here so the failure names the line instead of "the process is gone".
                 err = await _agent(vm, "/exec", timeout=60.0, body={
-                    "sh": 'if exist C:\tiny11\build.err type C:\tiny11\build.err'})
-                raise SystemExit("the surgery exited without a verdict.\nlog:\n%s\nstderr:\n%s"
-                                 % (text, (err.output or "").strip()[:1200]))
-            await step.sleep(15)
+                    "sh": 'if exist C:\\tiny11\\build.err type C:\\tiny11\\build.err '
+                          '& if exist C:\\tiny11\\build.out type C:\\tiny11\\build.out'})
+                raise SystemExit("the surgery exited without a verdict.\nlog:\n%s\nstdout/stderr:\n%s"
+                                 % (text, (err.output or "").strip()[:1500]))
+            last = text
+            await step.sleep(20)
 
     log_step("the surgery reported success")
 
