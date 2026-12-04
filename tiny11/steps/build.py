@@ -310,15 +310,24 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("the surgery parses", out[-40:])
 
     log_step("start the offline surgery (detached)")
-    launch = (
-        'powershell -NoProfile -Command "Start-Process -PassThru -FilePath powershell.exe '
-        "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\\tiny11\\build.ps1' "
-        '| Select-Object -ExpandProperty Id"'
-    )
-    r = await _agent(vm, "/exec", timeout=120.0, body={"sh": launch})
+    # = THE LAUNCH IS `-EncodedCommand` TOO, FOR THE SAME REASON ==========================
+    #
+    # MEASURED (run 47321430980): `powershell -Command "Start-Process ... -ArgumentList '...','...'"`
+    # returned the LITERAL string `.ps1' | Select-Object -ExpandProperty Id)` - cmd.exe had eaten the
+    # single quotes and the `-Command` string was split, so Start-Process never ran. THAT IS WHY the
+    # pid was not a number. Nesting a quoted PowerShell argument inside a cmd.exe command line is the
+    # same trap the 8191-character staging hit, from a different side.
+    #
+    # `-EncodedCommand` is a base64 of UTF-16LE with NO quotes, parens-as-syntax or `$` for cmd.exe to
+    # touch, so the whole program arrives intact. It is short, so it is not the length case - it is the
+    # QUOTING case.
+    launch_enc = "JABwACAAPQAgAFMAdABhAHIAdAAtAFAAcgBvAGMAZQBzAHMAIAAtAFAAYQBzAHMAVABoAHIAdQAgAC0ARgBpAGwAZQBQAGEAdABoACAAcABvAHcAZQByAHMAaABlAGwAbAAuAGUAeABlACAALQBBAHIAZwB1AG0AZQBuAHQATABpAHMAdAAgACcALQBOAG8AUAByAG8AZgBpAGwAZQAnACwAJwAtAEUAeABlAGMAdQB0AGkAbwBuAFAAbwBsAGkAYwB5ACcALAAnAEIAeQBwAGEAcwBzACcALAAnAC0ARgBpAGwAZQAnACwAJwBDADoAXAB0AGkAbgB5ADEAMQBcAGIAdQBpAGwAZAAuAHAAcwAxACcAOwAgACQAcAAuAEkAZAA="
+    r = await _agent(vm, "/exec", timeout=120.0, body={
+        "sh": "powershell -NoProfile -EncodedCommand " + launch_enc})
     if r.status != 0:
         raise SystemExit("could not start build.ps1: %r" % (r.output or "")[:400])
-    log_step("the surgery is running as pid", (r.output or "").strip()[-40:])
+    pid = (r.output or "").strip().splitlines()[-1] if (r.output or "").strip() else ""
+    log_step("the surgery is running as pid", pid[-40:])
     await asyncio.sleep(10)
 
     log_step("watch build.log until the surgery reports")
