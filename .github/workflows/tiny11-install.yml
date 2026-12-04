@@ -1,0 +1,79 @@
+name: tiny11-install
+
+# PROVE A BUILT tiny11 / tiny11core MEDIUM ACTUALLY INSTALLS - by installing it.
+#
+# = WHY THIS IS ITS OWN WORKFLOW ======================================================
+#
+# `tiny11-build` produces a medium. A medium that exists is not a medium that installs: the surgery
+# removes packages from `install.wim`, and the only honest test of "did I remove something Setup
+# needs" is to boot the result and reach a desktop. tiny11's own history is full of builds that
+# reported success and then failed at 58% or on an edition mismatch.
+#
+# = WHAT IT DOES ======================================================================
+#
+# The SAME `11/steps/install.py` page walkthrough the vendor medium uses - wrapped in
+# `tiny11/steps/install.py`, so there is no second page logic to drift. What changes is the inputs:
+#
+#     windows.iso    iso-tiny11 / iso-tiny11core
+#     answer.iso     answer-tiny11 / answer-tiny11core       (single_image: no <InstallFrom>)
+#     out            windows-tiny11.raw / windows-tiny11core.raw
+#
+# A pass is: the desktop on screen, the disk written, and the agent answering `ver` in the guest -
+# the same three facts every other Windows leg proves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "which medium to install"
+        type: choice
+        options: [tiny11, core]
+        default: tiny11
+      disks_repository:
+        description: "the ghcr repository that holds the medium and the answer CD"
+        default: "easydev-org/easyvm-windows"
+      daemon_image_tag:
+        description: "the easyvm daemon image"
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        description: "the easyvm-client image"
+        default: "v0.0.5-rc5"
+
+concurrency:
+  group: tiny11-install-${{ inputs.profile }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  install:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc5
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: tiny11-install-${{ inputs.profile }}
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "windows-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}-install",
+            "script": "tiny11/steps/install.py",
+            "assets": {
+              "windows.iso": "${{ inputs.profile == 'core' && 'iso-tiny11core' || 'iso-tiny11' }}",
+              "answer.iso": "${{ inputs.profile == 'core' && 'answer-tiny11core' || 'answer-tiny11' }}",
+              "virtio-win.iso": "iso-virtio-win"
+            },
+            "pull": "",
+            "out": "windows-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}.raw",
+            "publish": "windows-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}",
+            "seed": "",
+            "timeout": 175
+          }
+        ]

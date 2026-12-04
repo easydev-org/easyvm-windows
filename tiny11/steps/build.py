@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Build a REAL tiny11 / tiny11core medium: offline surgery on install.wim, then a rebuilt ISO.
+
+= WHY THIS IS NOT "A DEBLOAT SCRIPT" =================================================
+
+tiny11 and tiny11core are not things that run inside an installed Windows. They are an operation on
+the INSTALLATION SOURCE: `install.wim` is mounted as an image, Appx packages and (for core) optional
+system packages are removed with DISM, the image's registry hives are edited while it is not running
+(`reg load`), the component store is cleaned, the image is recompressed, and a new ISO is written. The
+machine then INSTALLS FROM the smaller image, so nothing removed is ever written to disk.
+
+That cannot be done from Linux: removing a provisioned Appx package also deregisters it in the
+image's own COMPONENTS/SOFTWARE hives, and `reg load` needs a Windows kernel. So the surgery runs in
+a WINDOWS guest - and this repository already has one that answers commands as SYSTEM.
+
+= THE DIVISION OF LABOUR, AND WHY IT IS THIS WAY ======================================
+
+    the GUEST (Windows)   mounts install.wim, removes packages, edits the offline registry, cleans
+                          the component store, recompresses, and uploads the finished WIM.
+
+    the HOST (Linux)      unpacks the VENDOR medium with 7z, swaps in the finished WIM, writes the
+                          agent's SetupComplete.cmd under `sources/`, chooses `efisys_noprompt.bin`
+                          and rebuilds with `genisoimage -udf`.
+
+THE HOST BUILDS THE ISO BECAUSE THE GUEST CANNOT: `oscdimg.exe` lives in the Windows ADK, this image
+does not carry the ADK, and the runner's container cannot reach microsoft.com to fetch one - the same
+measured reason `stage-agent.py` pulls the agent from ghcr instead of a release URL. The host rebuild
+path (`scripts/strip-anykey.py`) is the one that has booted every Windows leg in this repository.
+
+= THE BUILDER IS A DISK THIS REPOSITORY ALREADY PUBLISHED =============================
+
+The surgery needs a running Windows and ~25 GiB of scratch. `windows-11` (an installed, agent-capable
+disk this repository publishes) is exactly that. It is used as a BUILDER, never as the target: the
+target is the vendor medium attached beside it, and only its `install.wim` is touched.
+
+= WHAT MAKES A RUN PASS ==============================================================
+
+    the guest's build.log reaches `TINY11-OK <bytes>`                     the surgery finished
+    the rebuilt ISO carries sources/install.wim and both boot entries      it is a medium
+    an install leg can later install from it                               the real proof, elsewhere
+
+A wait that runs out is the end of the leg: there is no `except StepTimeout` in this file, and
+`tests/test_windows_legs.py` checks that.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import sys
+
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
+
+STEPS = pathlib.Path(__file__).resolve().parent
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+DISK_GB = 128  # BY INSTRUCTION, the same as every other leg - the builder needs the scratch space
+
+BOOT_BUDGET = 20 * 60        # the builder disk to reach its desktop
+AGENT_BUDGET = 5 * 60        # the warm agent, over the reverse channel
+SURGERY_BUDGET = 150 * 60    # robocopy + mount + DISM + cleanup + export + upload
+UPLOAD_BUDGET = 30 * 60      # the finished WIM from the guest to the host share
+
+
+def boot_args(disk: str, medium: str) -> list[str]:
+    """The builder machine: the PUBLISHED disk as the OS, the VENDOR medium as a second CD.
+
+    = THE DISK IS FIRST AND THE CD IS NOT BOOTABLE HERE ==================================
+
+    `install.py` boots the medium with `-boot order=c,once=d` because its disk is empty. This leg is
+    the opposite: the disk already holds Windows, and the medium is DATA - the surgery reads
+    `sources/install.wim` off it. So the disk is the only bootable device and the CD carries no
+    `bootindex` at all. Booting the medium here would start a second install inside the builder.
+
+    `-cpu`/`-smp`/`-m` are the installer's own line, copied rather than remembered: Windows 11 will
+    not run on `qemu64`/one core (it enters Automatic Repair and reads like a broken disk), and the
+    published disk was INSTALLED on this shape.
+
+    THE TWO VIRTIO-SERIAL PORTS ARE NOT NEEDED FOR THE AGENT ANY MORE (it dials out with `-connect`),
+    but the disk was installed with them attached and the published `aws` smoke keeps them, so they
+    stay: one device that changes nothing is cheaper than a guess about which device Setup recorded.
+    """
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "Skylake-Client-v4",
+        "-smp", "4",
+        "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "-drive", "if=pflash,format=raw,file=OVMF_VARS.fd",
+        "-m", "12288",
+        "-device", "virtio-vga,xres=1920,yres=1080",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=0",
+        # THE VENDOR MEDIUM IS A READ-ONLY CD WITH NO BOOT ENTRY.
+        "-drive", "file=%s,media=cdrom,readonly=on,if=none,id=medium" % medium,
+        "-device", "ide-cd,drive=medium",
+        "-audiodev", "none,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+async def _agent(vm, path, *, body=None, timeout=60.0):
+    """One agent call, retried only while the reverse channel has not been adopted yet.
+
+    = THE RETRY IS A LOOP WITH A DEADLINE, NOT A CAUGHT TIMEOUT ==========================
+
+    The agent is a `schtasks /sc onstart` task inside the guest. It is up a few seconds after the
+    desktop, and it is also up BEFORE the desktop - so the honest shape is "poll, inside a budget".
+    A `try/except` around a wait would be the failure mode the whole family forbids; this raises when
+    the budget runs out.
+    """
+    async with budget(timeout, "the builder's agent") as step:
+        while True:
+            try:
+                # = ANY ANSWER IS THE ANSWER, INCLUDING EXIT STATUS 0 ==================
+                #
+                # `vm.agent("/exec")` returns a CommandResult whose `status` is the COMMAND'S exit
+                # code, so 0 means "it ran and succeeded" - the common, healthy case. Only a raised
+                # EasyVMError means the reverse channel has no adopted connection yet, and that is
+                # the one condition worth retrying.
+                return await vm.agent(path, body=body, timeout=min(120.0, timeout))
+            except Exception:  # noqa: BLE001 - "no adopted connection yet" is not a failure
+                pass
+            await step.sleep(3)
+
+
+async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    disk = work / "disk.raw"
+    medium = work / "windows.iso"
+    # THE SCRIPT IS A REPOSITORY FILE, NOT A PULLED ASSET, so it is found where checkout put it. The
+    # stage's `assets` map can only pull from ghcr, and a 900-line PowerShell that must match the
+    # worktree is a source file - reading it here is what makes "the script that ran" the one in the
+    # commit whose workflow ran.
+    script = work / "build.ps1"
+    if not script.exists():
+        script = work / "tiny11" / "steps" / "build.ps1"
+    if not script.exists():
+        script = STEPS / "build.ps1"
+
+    # THE PROFILE IS A FACT ABOUT WHICH SCRIPT RAN, not about a command line: `stage-python.yml`
+    # passes only its own four `--var`s (out, user, password, seed_password), so a matrix row cannot
+    # hand this leg an arbitrary variable. The two thin entry points `build-tiny11.py` and
+    # `build-core.py` set `PROFILE` and call `build()`, and this reads it - so the workflow names the
+    # profile by choosing a script, which is the one channel that reaches here.
+    if profile not in ("tiny11", "core"):
+        raise SystemExit("the tiny11 profile must be `tiny11` or `core`, not %r" % profile)
+
+    for p in (disk, medium):
+        if not p.exists():
+            raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
+    if not script.exists():
+        raise SystemExit("no build.ps1 at %s - the checkout must carry it" % script)
+    if not disk.exists():
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
+
+    # THE STAGE'S `out` IS THE SERVICED WIM, not an ISO - see the publish block at the end.
+    out = work / os.environ.get("out", "tiny11-install.wim")
+
+    log_step("boot the builder disk", "%s (+ the vendor medium as a CD)" % disk.name)
+    async with budget(BOOT_BUDGET, "the builder disk") as step:
+        await vm.launch(disk=str(disk),
+                        args=boot_args(str(disk), str(medium)),
+                        overlay=False, timeout_sec=BOOT_BUDGET, os="windows")
+        step.note("qemu answered")
+    await walk.record(vm, work)
+
+    # = THE GUEST IS UP WHEN THE SCREEN IS PHOTOGRAPHED, NOT READ =========================
+    #
+    # The same test the smoke uses: firmware is a dark frame (mean 0.4..1.2), an installed Windows
+    # desktop is a light one (139.4). No OCR - a desktop has no word for "desktop".
+    log_step("wait for the builder's own screen")
+    async with budget(BOOT_BUDGET, "the builder to start") as step:
+        while True:
+            frame = await vm.screenshot()
+            import io
+            import numpy as np
+            from PIL import Image
+            a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+            mean = float(a.mean())
+            if mean > 60.0:
+                step.note("the builder is drawing its own screen (mean %.1f)" % mean)
+                break
+            step.note("waiting for the builder: the screen is dark (mean %.1f)" % mean)
+            await step.sleep(10)
+
+    log_step("the builder's agent, over the reverse channel")
+    r = await _agent(vm, "/healthz", timeout=AGENT_BUDGET)
+    log_step("the agent answered `/healthz`", (r.output or "").strip()[:120])
+
+    # = STAGE THE SCRIPT AND ITS CONFIG INTO THE GUEST ==================================
+    #
+    # `C:\tiny11` is the scratch root, and it is WRITTEN THROUGH THE AGENT rather than through the
+    # share: the share is a read channel for a guest that has no credentials, and the two files here
+    # are small. The PowerShell is base64'd into a `-EncodedCommand` so that no quoting survives
+    # between cmd.exe, PowerShell and the agent unchanged - a script that is 900 lines of `$` and
+    # quotes is exactly what a shell-in-shell loses characters in.
+    import base64
+    ps = script.read_text(encoding="utf-8")
+    # = UTF-8 BYTES, NOT UTF-16LE, BECAUSE THE FILE HAS NO BOM ==============================
+    #
+    # MEASURED: `[IO.File]::WriteAllBytes` writes exactly what it is given, and PowerShell 5.1 reads a
+    # `.ps1` as UTF-16 ONLY when it carries a BOM; without one it decodes as the ANSI code page, so a
+    # UTF-16LE blob would reach the parser as NUL-interleaved garbage and fail on line 1. The script is
+    # pure ASCII, so UTF-8 is byte-identical to ASCII and reads correctly every time.
+    assert ps.isascii(), "build.ps1 gained non-ASCII text; that changes the encoding decision"
+    blob = base64.b64encode(ps.encode("utf-8")).decode("ascii")
+    cfg = json.dumps({"profile": profile, "want": os.environ.get("tiny11_want", "Windows 11 Pro"),
+                      "share_url": "http://172.30.0.1:8080/shared/"}).encode()
+    cfg64 = base64.b64encode(cfg).decode("ascii")
+
+    log_step("stage build.ps1 into the builder", "%d KiB of PowerShell" % (len(ps) // 1024))
+    # THE *CONFIG* AND THE *SCRIPT* GO IN ONE CALL EACH, AND THE SCRIPT IS FIRST: the config is what
+    # the script reads, and a script that starts before its config exists would build the default
+    # profile rather than the one asked for.
+    r = await _agent(vm, "/exec", timeout=300.0, body={
+        "sh": 'powershell -NoProfile -Command "[IO.File]::WriteAllBytes(\'C:\\tiny11\\build.ps1\', '
+              '[Convert]::FromBase64String(\'%s\')); (Get-Item C:\\tiny11\\build.ps1).Length"' % blob})
+    if r.status != 0:
+        raise SystemExit("staging build.ps1 failed: %r" % (r.output or "")[:400])
+    log_step("build.ps1 is on the builder", (r.output or "").strip()[-80:])
+
+    r = await _agent(vm, "/exec", timeout=120.0, body={
+        "sh": 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force C:\\tiny11 | Out-Null; '
+              'Set-Content -Encoding ASCII C:\\tiny11\\config.json ([Text.Encoding]::UTF8.GetString('
+              '[Convert]::FromBase64String(\'%s\'))); (Get-Item C:\\tiny11\\config.json).Length"' % cfg64})
+    if r.status != 0:
+        raise SystemExit("staging config.json failed: %r" % (r.output or "")[:400])
+
+    # = START IT DETACHED, THEN WATCH ITS LOG ===========================================
+    #
+    # THE SURGERY IS 45-90 MINUTES and an `/exec` is ONE request: holding it open for that long
+    # makes the agent's own job table the only thing keeping the leg alive, and a single dropped
+    # frame on the reverse channel loses the run. `start "" /b` starts it and returns, so the
+    # control channel stays free to read the progress the script is writing to a file.
+    log_step("start the offline surgery (detached)")
+    r = await _agent(vm, "/exec", timeout=60.0, body={
+        "sh": 'start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File C:\\tiny11\\build.ps1'})
+    if r.status != 0:
+        raise SystemExit("could not start build.ps1: %r" % (r.output or "")[:400])
+    await asyncio.sleep(5)
+
+    log_step("watch build.log until the surgery reports")
+    last = ""
+    async with budget(SURGERY_BUDGET, "the offline surgery") as step:
+        while True:
+            rr = await _agent(vm, "/exec", timeout=60.0, body={
+                "sh": 'if exist C:\\tiny11\\build.log (powershell -NoProfile -Command "Get-Content '
+                      'C:\\tiny11\\build.log -Tail 3") else (echo no-log-yet)'})
+            text = (rr.output or "").strip()
+            if text and text != last:
+                last = text
+                for line in text.splitlines()[-3:]:
+                    step.note(line.strip()[:200])
+            if "TINY11-OK" in text:
+                break
+            if "TINY11-FAIL" in text:
+                raise SystemExit("the surgery failed in the guest:\n" + text)
+            # = A DEAD CHILD IS NOT A SLOW ONE ==================================================
+            #
+            # MEASURED SHAPE OF THE FAILURE THIS PREVENTS: a parse error in build.ps1 kills the
+            # PowerShell process on line 1, so nothing ever writes TINY11-FAIL and this loop would
+            # wait out its full budget on a log that says `no-log-yet` forever. `tasklist` is the
+            # fact that separates "still working" from "already dead": after the first log line the
+            # process MUST be running, and if it is not and the log is not OK/FAIL, it crashed.
+            alive = await _agent(vm, "/exec", timeout=60.0, body={
+                "sh": 'tasklist /fi "imagename eq powershell.exe" /nh 2>nul | find /i "powershell" '
+                      '>nul && echo RUNNING || echo GONE'})
+            state = (alive.output or "").strip()
+            if state.endswith("GONE") and "no-log-yet" not in text and "TINY11-" not in text:
+                raise SystemExit("the surgery process is gone without a verdict; last log:\n" + text)
+            await step.sleep(15)
+
+    log_step("the surgery reported success")
+
+    # = TAKE THE FINISHED WIM BACK OVER HTTP ================================================
+    #
+    # The guest PUT it into the daemon's share; this job reaches the same directory as
+    # `http://daemon:8080/shared/...`, which is the one address that is true in both containers.
+    # STREAMED, because it is a few gigabytes and `urlopen(...).read()` would hold it in RAM.
+    import urllib.request
+    base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080").rstrip("/")
+    dest = work / "tiny11-install.wim"
+    log_step("download the serviced install.wim from the share")
+    async with budget(UPLOAD_BUDGET, "the serviced WIM") as step:
+        def _get():
+            with urllib.request.urlopen(base + "/shared/tiny11-install.wim", timeout=120) as src, \
+                    open(dest, "wb") as dst:
+                total = 0
+                while True:
+                    chunk = src.read(1 << 20)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    total += len(chunk)
+                return total
+        n = await asyncio.to_thread(_get)
+        step.note("%d MiB written" % (n >> 20))
+    if dest.stat().st_size < (1 << 30):
+        raise SystemExit("the serviced install.wim is only %d bytes" % dest.stat().st_size)
+
+    facts = {}
+    try:
+        with urllib.request.urlopen(base + "/shared/tiny11-build.json", timeout=30) as f:
+            facts = json.loads(f.read().decode("utf-8", "replace"))
+        log_step("the surgery's own facts", json.dumps(facts)[:400])
+    except Exception as e:  # noqa: BLE001 - the facts are evidence, the WIM is the product
+        log_step("no build.json at the share", str(e)[:160])
+
+    # = RENAME IT TO THE STAGE'S `out` AND PUBLISH THE WIM ==================================
+    #
+    # = WHY THIS LEG PUBLISHES A WIM AND NOT AN ISO ==========================================
+    #
+    # The ISO needs `7z` + `genisoimage -udf` (or `xorriso`), and THIS WALKTHROUGH RUNS IN THE CLIENT
+    # CONTAINER, which does not carry them - MEASURED: `easyvm-client` installs tesseract, qemu-utils,
+    # libguestfs and the docker CLI, and no archive/UDF writer. `artifacts-publish.yml` installs
+    # `p7zip-full genisoimage xorriso` on `ubuntu-latest`, which is where every other media rebuild in
+    # this repository happens, and it is where this one's does too.
+    #
+    # SO THE SPLIT IS: this stage produces the SERVICED WIM (the part that needs Windows), and
+    # `tiny11-build.yml`'s `medium` job rebuilds the ISO from it on ubuntu-latest with
+    # `scripts/strip-anykey.py`. That keeps the one rebuild path the whole repository already trusts.
+    wim = work / "tiny11-install.wim"
+    if dest.resolve() != wim.resolve():
+        import shutil
+        shutil.move(str(dest), str(wim))
+
+    size_mib = wim.stat().st_size >> 20
+    if size_mib < 1024:
+        raise SystemExit("the serviced install.wim is only %d MiB" % size_mib)
+
+    # THE STAGE'S `out` IS WHAT IT PUBLISHES, so the name it looks for is the one this writes.
+    published = walk.publish_ready(wim, out)
+    log_step("the serviced image is ready", "%s, %d MiB" % (published.name, size_mib))
+
+    # = AND THE ONE FACT THE NEXT STAGE DEPENDS ON ==========================================
+    #
+    # The WIM now carries ONE image (the one the surgery serviced), which is why the answer CD this
+    # medium installs with is the `single_image` profile - the same shape the IoT LTSC evaluation
+    # medium needed. Printing it here is what a reader checks the answer CD against.
+    log_step("the serviced WIM carries one image",
+             "%s; the medium rebuilds from it with the `*-tiny` answer profile" % profile)

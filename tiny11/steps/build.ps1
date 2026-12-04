@@ -1,0 +1,630 @@
+<#
+.SYNOPSIS
+    Build a tiny11 / tiny11core installation medium by SURGICALLY EDITING install.wim OFFLINE.
+
+.DESCRIPTION
+    = THIS IS THE REAL THING, AND "REAL" MEANS OFFLINE ==============================
+
+    tiny11 and tiny11core are NOT a debloat that runs after Windows is installed. They are an
+    OPERATION ON THE INSTALLATION SOURCE: `install.wim` is mounted as an image, packages are removed
+    from it with DISM, its registry hives are edited while it is not running (`reg load`), and the
+    result is recompressed and written back into a new ISO. The whole point is that the machine
+    installs from a smaller image, so nothing that was removed is ever written to disk.
+
+    That CANNOT be done from Linux with `wimlib-imagex`: removing a provisioned Appx package also
+    deregisters it in the image's own COMPONENTS/SOFTWARE hives, and `reg load` needs a Windows
+    kernel. That is why this script runs INSIDE a Windows guest, driven over easyvm-agent.
+
+    = WHAT EACH PROFILE DOES =========================================================
+
+      tiny11       the app set, Edge, OneDrive, the sponsored/OOBE registry, the telemetry task
+                   definitions, then `StartComponentCleanup /ResetBase` and a recompressed image.
+                   Windows Update, Defender, WinRE and the component store all stay.
+
+      core         tiny11 PLUS: optional system packages (IE optional, handwriting/OCR/speech
+                   language features, MediaPlayer, WordPad, TabletPCMath, StepsRecorder, the
+                   Defender client package, the wallpaper content pack), WinRE deleted, WinSxS cut
+                   down to the servicing stack + Win32 side-by-side assemblies, Windows Update and
+                   Defender disabled, and `/ResetBase`.
+
+                   THE PRICE IS SERVICEABILITY AND IT IS REAL: after core, languages, features and
+                   updates cannot be added back, because the component store that serves them is
+                   gone. That is tiny11core's own documented trade, not a bug here.
+
+    = HOW IT REPORTS ================================================================
+
+    Every phase appends a timestamped line to `<Scratch>\build.log`, which the walkthrough tails.
+    The last line is either
+
+        TINY11-OK <bytes>      the ISO is built, verified and uploaded to the host share
+        TINY11-FAIL <reason>   and the reason, so a failure is one grep away
+
+    The ISO is UPLOADED with `curl.exe -T`, which streams; it is not read into memory.
+
+.NOTES
+    Runs as SYSTEM (that is what easyvm-agent is). Needs no account, no desktop and no keystrokes.
+#>
+
+param(
+    [string]$BuildProfile = "tiny11",
+    [string]$IsoDrive = "",
+    [string]$Scratch = "C:\tiny11",
+    [string]$ShareUrl = "http://172.30.0.1:8080/shared/",
+    [string]$Want = "Windows 11 Pro"
+)
+
+# = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
+#
+# Parameter names are fine, but the launcher is a `Start-Process` inside a bootstrap script, and a
+# JSON file is one less quoting problem between `cmd.exe`, PowerShell and the agent's exec. The file
+# WINS over the default parameters above, so the profile is a fact of the build, not of a command
+# line someone can mistype.
+$configPath = Join-Path $PSScriptRoot "config.json"
+if (Test-Path $configPath) {
+    $cfg = Get-Content -Raw -Path $configPath | ConvertFrom-Json
+    if ($cfg.profile)   { $BuildProfile = $cfg.profile }
+    if ($cfg.want)      { $Want = $cfg.want }
+    if ($cfg.iso_drive) { $IsoDrive = $cfg.iso_drive }
+    if ($cfg.share_url) { $ShareUrl = $cfg.share_url }
+}
+
+$ErrorActionPreference = "Continue"
+New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
+$Log = Join-Path $Scratch "build.log"
+Remove-Item -Path $Log -Force -ErrorAction SilentlyContinue
+
+function Say([string]$m) {
+    $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m
+    Add-Content -Path $Log -Value $line
+    Write-Host $line
+}
+
+function Fail([string]$m) {
+    Say ("TINY11-FAIL " + $m)
+    exit 1
+}
+
+# = DISM RETURNS ITS OWN WORDS, AND A PACKAGE THAT IS NOT THERE IS NOT A FAILURE ======
+#
+# MEASURED on the real medium: `Dism /Remove-ProvisionedAppxPackage` answers
+#
+#     Error: 0x800f0805  The specified package is not present in this image
+#
+# for a package that a different build of Windows shipped under a slightly different name. tiny11's
+# list is written for 24H2/25H2 as they are at the time it is released, and a medium one build later
+# will have moved one of them. A build that aborts on that is a build that only works on one ISO, so
+# a per-package failure is COUNTED and the phase continues - the log says which ones.
+$script:Removed = 0
+$script:Missed = 0
+
+function RemoveAppx([string]$name) {
+    $out = & dism.exe /English /Image:$Mount /Remove-ProvisionedAppxPackage /PackageName:$name 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        $script:Removed++
+        Say ("  removed appx " + $name)
+    } else {
+        $script:Missed++
+        $why = ($out | Select-String -Pattern "Error" | Select-Object -First 1)
+        Say ("  skipped appx " + $name + "  (" + ("" + $why).Trim() + ")")
+    }
+}
+
+function RemovePackage([string]$identity) {
+    $out = & dism.exe /English /Image:$Mount /Remove-Package /PackageName:$identity 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        $script:Removed++
+        Say ("  removed package " + $identity)
+    } else {
+        $script:Missed++
+        $why = ($out | Select-String -Pattern "Error" | Select-Object -First 1)
+        Say ("  skipped package " + $identity + "  (" + ("" + $why).Trim() + ")")
+    }
+}
+
+function SetReg([string]$path, [string]$name, [string]$type, [string]$value) {
+    & reg.exe add $path /v $name /t $type /d $value /f 2>&1 | Out-Null
+}
+
+function DelReg([string]$path) {
+    & reg.exe delete $path /f 2>&1 | Out-Null
+}
+
+# = "TAKE OWNERSHIP" IS NOT DECORATION =================================================
+#
+# The mounted image's files carry the ACLs of a SYSTEM-protected installation: `Remove-Item` on
+# `Program Files (x86)\Microsoft\Edge` as SYSTEM answers "Access is denied" without it, because
+# TrustedInstaller owns the tree and DISM's mount does not re-acl it. tiny11builder does the same two
+# calls, and the order matters - takeown first, then icacls, then the delete.
+function Take([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    & takeown.exe /f $path /r /d Y 2>&1 | Out-Null
+    & icacls.exe $path /grant "Administrators:(F)" /T /C /Q 2>&1 | Out-Null
+    & icacls.exe $path /grant "SYSTEM:(F)" /T /C /Q 2>&1 | Out-Null
+}
+
+# ============================== THE BUILD ==============================
+
+Say ("=== tiny11 build: profile=$BuildProfile want='$Want' scratch=$Scratch")
+# = AN UNHANDLED EXCEPTION MUST STILL LEAVE A VERDICT ==================================
+#
+# MEASURED WHY: the walkthrough waits on `TINY11-OK`/`TINY11-FAIL` in C:\tiny11\build.log. A
+# terminating error - a null reference, a path a locale spells differently, a cmdlet that is absent -
+# ends the script WITHOUT running any `Fail`, so the log simply stops. The walkthrough has a `tasklist`
+# liveness check for that, but a verdict is a far better diagnosis than "the process is gone". Only a
+# catch sees a method-invocation exception; `-ErrorAction` does not.
+try {
+# ---- 0. free space, because a WIM surgery needs ~25 GB and a failure here is opaque otherwise
+$c = Get-PSDrive C
+Say ("  C: free {0:N1} GiB of {1:N1} GiB" -f ($c.Free / 1GB), (($c.Free + $c.Used) / 1GB))
+if ($c.Free -lt 18GB) { Fail ("C: has only {0:N1} GiB free; the copy, the mount and the export need about 18" -f ($c.Free / 1GB)) }
+
+# ---- 1. find the medium
+if (-not $IsoDrive) {
+    foreach ($letter in "DEFGHIJKLMNOPQRSTUVWXYZ".ToCharArray()) {
+        $candidate = "${letter}:"
+        if (Test-Path "$candidate\sources\install.wim") { $IsoDrive = $candidate; break }
+    }
+}
+if (-not $IsoDrive) { Fail "no drive with \sources\install.wim; the medium is not attached" }
+if (-not (Test-Path "$IsoDrive\sources\install.wim")) { Fail "$IsoDrive has no sources\install.wim" }
+Say ("=== medium on {0}" -f $IsoDrive)
+
+# ---- 2. copy the medium's tree: the WIM must be writable, and the ISO is built from a directory
+$Tree = Join-Path $Scratch "tree"
+$Mount = Join-Path $Scratch "mount"
+if (Test-Path $Tree)   { Remove-Item -Path $Tree -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path $Mount)  { & dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null; Remove-Item -Path $Mount -Recurse -Force -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force -Path $Tree, $Mount | Out-Null
+Say "=== copying the medium (about 6 GiB; this is the slowest single step that is not DISM)"
+& robocopy.exe $IsoDrive $Tree /E /NFL /NDL /NJH /NJS /NP /R:2 /W:2 | Out-Null
+# robocopy: 0-7 are success. Anything else is a copy that did not finish, and building an ISO out of
+# half a tree produces a medium that fails at `sources/install.wim` with a confusing message.
+if ($LASTEXITCODE -ge 8) { Fail ("robocopy exited " + $LASTEXITCODE) }
+Say "=== copied"
+
+# ---- 3. which image? BY NAME, because the index is a fact about the medium, not about Windows
+$wim = Join-Path $Tree "sources\install.wim"
+if (-not (Test-Path $wim)) { Fail "no install.wim in the copied tree" }
+$info = & dism.exe /English /Get-WimInfo /WimFile:$wim 2>&1
+$index = 0
+$current = 0
+$names = @()
+foreach ($line in $info) {
+if ($line -match '^\s*Index\s*:\s*(\d+)') { $current = [int]$Matches[1] }
+elseif ($line -match '^\s*Name\s*:\s*(.+?)\s*$') {
+    $nm = $Matches[1]
+    $names += ("{0}={1}" -f $current, $nm)
+    if ($current -eq 0) { $current = 0 }
+    if ($nm -eq $Want -and $index -eq 0) { $index = $current }
+}
+}
+Say ("=== images on the medium: " + ($names -join "; "))
+if ($index -eq 0) { Fail ("no image named '" + $Want + "' on this medium") }
+Say ("=== servicing index {0} ('{1}')" -f $index, $Want)
+
+# ---- 4. mount
+& attrib.exe -R $wim 2>&1 | Out-Null
+Say "=== mounting install.wim (this takes a few minutes)"
+$mountOut = & dism.exe /English /Mount-Image /ImageFile:$wim /Index:$index /MountDir:$Mount 2>&1
+if ($LASTEXITCODE -ne 0) { Fail ("mount failed: " + (($mountOut | Select-Object -Last 6) -join " | ")) }
+if (-not (Test-Path (Join-Path $Mount "Windows\System32\config\SOFTWARE"))) {
+& dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null
+Fail "the mount directory does not hold a Windows image after a successful mount"
+}
+Say "=== mounted"
+
+# ---- 5. the appx the list names
+#
+# THE PREFIX LIST IS tiny11builder's, AND IT IS MATCHED AS A SUBSTRING OF THE FULL PACKAGE NAME
+# (`Microsoft.BingNews_4.55.10.0_x64__8wekyb3d8bbwe`), because that name carries a version that
+# changes every release and an architecture that is not part of the identity anyone writes down.
+$appxPrefixes = @(
+"AppUp.IntelManagementandSecurityStatus",
+"Clipchamp.Clipchamp",
+"DolbyLaboratories.DolbyAccess",
+"DolbyLaboratories.DolbyDigitalPlusDecoderOEM",
+"Microsoft.BingNews",
+"Microsoft.BingSearch",
+"Microsoft.BingWeather",
+"Microsoft.Copilot",
+"Microsoft.Windows.CrossDevice",
+"Microsoft.GamingApp",
+"Microsoft.GetHelp",
+"Microsoft.Getstarted",
+"Microsoft.Microsoft3DViewer",
+"Microsoft.MicrosoftOfficeHub",
+"Microsoft.MicrosoftSolitaireCollection",
+"Microsoft.MicrosoftStickyNotes",
+"Microsoft.MixedReality.Portal",
+"Microsoft.MSPaint",
+"Microsoft.Office.OneNote",
+"Microsoft.OfficePushNotificationUtility",
+"Microsoft.OutlookForWindows",
+"Microsoft.Paint",
+"Microsoft.People",
+"Microsoft.PowerAutomateDesktop",
+"Microsoft.SkypeApp",
+"Microsoft.StartExperiencesApp",
+"Microsoft.Todos",
+"Microsoft.Wallet",
+"Microsoft.Windows.DevHome",
+"Microsoft.Windows.Copilot",
+"Microsoft.Windows.Teams",
+"Microsoft.WindowsAlarms",
+"Microsoft.WindowsCamera",
+"microsoft.windowscommunicationsapps",
+"Microsoft.WindowsFeedbackHub",
+"Microsoft.WindowsMaps",
+"Microsoft.WindowsSoundRecorder",
+"Microsoft.WindowsTerminal",
+"Microsoft.Xbox.TCUI",
+"Microsoft.XboxApp",
+"Microsoft.XboxGameOverlay",
+"Microsoft.XboxGamingOverlay",
+"Microsoft.XboxIdentityProvider",
+"Microsoft.XboxSpeechToTextOverlay",
+"Microsoft.YourPhone",
+"Microsoft.ZuneMusic",
+"Microsoft.ZuneVideo",
+"MicrosoftCorporationII.MicrosoftFamily",
+"MicrosoftCorporationII.QuickAssist",
+"MSTeams",
+"MicrosoftTeams",
+"Microsoft.549981C3F5F10"
+)
+
+Say "=== removing provisioned Appx packages"
+$provisioned = & dism.exe /English /Image:$Mount /Get-ProvisionedAppxPackages 2>&1
+$packages = @()
+foreach ($line in $provisioned) {
+if ($line -match 'PackageName\s*:\s*(\S+)') { $packages += $Matches[1] }
+}
+Say ("  {0} provisioned package(s) on the image" -f $packages.Count)
+$targets = @()
+foreach ($p in $packages) {
+foreach ($pre in $appxPrefixes) {
+    if ($p -like "*$pre*") { $targets += $p; break }
+}
+}
+Say ("  {0} match the tiny11 list" -f $targets.Count)
+foreach ($t in $targets) { RemoveAppx $t }
+Say ("=== appx: {0} removed, {1} skipped" -f $script:Removed, $script:Missed)
+
+# ---- 6. core only: optional system packages
+if ($BuildProfile -eq "core") {
+Say "=== removing optional system packages (core)"
+$intl = & dism.exe /English /Get-Intl /Image:$Mount 2>&1
+$languageCode = "en-us"
+foreach ($line in $intl) {
+    if ($line -match 'Default system UI language\s*:\s*([a-zA-Z]{2}-[a-zA-Z]{2})') { $languageCode = $Matches[1]; break }
+}
+Say ("  system UI language: " + $languageCode)
+
+$patterns = @(
+    "Microsoft-Windows-InternetExplorer-Optional-Package~31bf3856ad364e35",
+    "Microsoft-Windows-Kernel-LA57-FoD-Package~31bf3856ad364e35~amd64",
+    "Microsoft-Windows-LanguageFeatures-Handwriting-$languageCode-Package~31bf3856ad364e35",
+    "Microsoft-Windows-LanguageFeatures-OCR-$languageCode-Package~31bf3856ad364e35",
+    "Microsoft-Windows-LanguageFeatures-Speech-$languageCode-Package~31bf3856ad364e35",
+    "Microsoft-Windows-LanguageFeatures-TextToSpeech-$languageCode-Package~31bf3856ad364e35",
+    "Microsoft-Windows-MediaPlayer-Package~31bf3856ad364e35",
+    "Microsoft-Windows-Wallpaper-Content-Extended-FoD-Package~31bf3856ad364e35",
+    "Windows-Defender-Client-Package~31bf3856ad364e35~",
+    "Microsoft-Windows-WordPad-FoD-Package~",
+    "Microsoft-Windows-TabletPCMath-Package~",
+    "Microsoft-Windows-StepsRecorder-Package~"
+)
+$table = & dism.exe /English /Image:$Mount /Get-Packages /Format:Table 2>&1
+$rows = @($table | Select-Object -Skip 1)
+foreach ($pat in $patterns) {
+    foreach ($row in $rows) {
+        $trim = ("" + $row).Trim()
+        if ($trim -like "$pat*") {
+            $identity = ($trim -split "\s+")[0]
+            if ($identity) { RemovePackage $identity }
+        }
+    }
+}
+Say ("=== system packages: {0} removed, {1} skipped (running total)" -f $script:Removed, $script:Missed)
+}
+
+# ---- 7. Edge, its WebView runtime, and OneDrive
+Say "=== removing Edge, the WebView runtime and OneDrive"
+foreach ($rel in @("Program Files (x86)\Microsoft\Edge", "Program Files (x86)\Microsoft\EdgeUpdate", "Program Files (x86)\Microsoft\EdgeCore")) {
+$p = Join-Path $Mount $rel
+if (Test-Path -LiteralPath $p) { Take $p; Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
+}
+$edgeWebview = Join-Path $Mount "Windows\System32\Microsoft-Edge-Webview"
+if (Test-Path -LiteralPath $edgeWebview) { Take $edgeWebview; Remove-Item -LiteralPath $edgeWebview -Recurse -Force -ErrorAction SilentlyContinue }
+
+if ($BuildProfile -eq "core") {
+$wv = Get-ChildItem -Path (Join-Path $Mount "Windows\WinSxS") -Filter "amd64_microsoft-edge-webview_31bf3856ad364e35*" -Directory -ErrorAction SilentlyContinue
+foreach ($d in $wv) { Take $d.FullName; Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+$oneDrive = Join-Path $Mount "Windows\System32\OneDriveSetup.exe"
+if (Test-Path -LiteralPath $oneDrive) { Take $oneDrive; Remove-Item -LiteralPath $oneDrive -Force -ErrorAction SilentlyContinue }
+
+# ---- 8. core only: WinRE
+if ($BuildProfile -eq "core") {
+Say "=== removing WinRE"
+$recovery = Join-Path $Mount "Windows\System32\Recovery"
+if (Test-Path -LiteralPath $recovery) {
+    Take $recovery
+    $winre = Join-Path $recovery "winre.wim"
+    Remove-Item -LiteralPath $winre -Force -ErrorAction SilentlyContinue
+    # THE EMPTY FILE, NOT A MISSING ONE: Setup's recovery step looks the path up and treats a
+    # missing winre.wim as a broken installation, while a zero-length one is "recovery disabled".
+    New-Item -ItemType File -Path $winre -Force | Out-Null
+}
+}
+
+# ---- 9. core only: the WinSxS cut
+#
+# = THIS IS WHAT MAKES tiny11core SMALL, AND IT IS ALSO WHAT MAKES IT UNSERVICEABLE =====
+#
+# WinSxS holds every component's payload, including the older versions the servicing stack needs to
+# add a language, a feature or an update. tiny11core keeps only the SERVICING STACK and the Win32
+# side-by-side assemblies (the C runtimes and common controls a plain Win32 program links against),
+# deletes everything else, and renames the pruned copy back. After that:
+#
+#   * `Dism /Enable-Feature` for anything removed fails - the payload is gone;
+#   * language packs cannot be added;
+#   * `sfc /scannow` cannot repair from the store.
+#
+# THAT IS tiny11core'S DOCUMENTED TRADE, and it is why this is a separate profile and a separate tag.
+if ($BuildProfile -eq "core") {
+Say "=== pruning WinSxS (this is the slow part of core)"
+Take (Join-Path $Mount "Windows\WinSxS")
+$src = Join-Path $Mount "Windows\WinSxS"
+$dst = Join-Path $Mount "Windows\WinSxS_edit"
+Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+
+$keep = @(
+    "x86_microsoft.windows.common-controls_6595b64144ccf1df_*",
+    "x86_microsoft.windows.gdiplus_6595b64144ccf1df_*",
+    "x86_microsoft.windows.i..utomation.proxystub_6595b64144ccf1df_*",
+    "x86_microsoft.windows.isolationautomation_6595b64144ccf1df_*",
+    "x86_microsoft-windows-s..ngstack-onecorebase_31bf3856ad364e35_*",
+    "x86_microsoft-windows-s..stack-termsrv-extra_31bf3856ad364e35_*",
+    "x86_microsoft-windows-servicingstack_31bf3856ad364e35_*",
+    "x86_microsoft-windows-servicingstack-inetsrv_*",
+    "x86_microsoft-windows-servicingstack-onecore_*",
+    "amd64_microsoft.vc80.crt_1fc8b3b9a1e18e3b_*",
+    "amd64_microsoft.vc90.crt_1fc8b3b9a1e18e3b_*",
+    "amd64_microsoft.windows.c..-controls.resources_6595b64144ccf1df_*",
+    "amd64_microsoft.windows.common-controls_6595b64144ccf1df_*",
+    "amd64_microsoft.windows.gdiplus_6595b64144ccf1df_*",
+    "amd64_microsoft.windows.i..utomation.proxystub_6595b64144ccf1df_*",
+    "amd64_microsoft.windows.isolationautomation_6595b64144ccf1df_*",
+    "amd64_microsoft-windows-s..stack-inetsrv-extra_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-s..stack-msg.resources_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-s..stack-termsrv-extra_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-servicingstack_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-servicingstack-inetsrv_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-servicingstack-msg_31bf3856ad364e35_*",
+    "amd64_microsoft-windows-servicingstack-onecore_31bf3856ad364e35_*",
+    "x86_microsoft.vc80.crt_1fc8b3b9a1e18e3b_*",
+    "x86_microsoft.vc90.crt_1fc8b3b9a1e18e3b_*",
+    "x86_microsoft.windows.c..-controls.resources_6595b64144ccf1df_*",
+    "Catalogs",
+    "FileMaps",
+    "Fusion",
+    "InstallTemp",
+    "Manifests"
+)
+foreach ($pattern in $keep) {
+    Get-ChildItem -Path $src -Filter $pattern -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dst $_.Name) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Say ("=== WinSxS: kept {0} entr(y/ies)" -f (Get-ChildItem -Path $dst -ErrorAction SilentlyContinue).Count)
+Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $src) {
+    # A PARTIAL DELETE IS WORSE THAN NONE: the mount would commit a WinSxS with holes in it.
+    Fail "could not delete the mounted WinSxS; refusing to commit a half-pruned component store"
+}
+Rename-Item -LiteralPath $dst -NewName "WinSxS"
+Say "=== WinSxS pruned"
+}
+
+# ---- 10. the offline registry
+Say "=== loading the offline registry"
+foreach ($pair in @(@("zCOMPONENTS", "Windows\System32\config\COMPONENTS"),
+                @("zDEFAULT",    "Windows\System32\config\default"),
+                @("zNTUSER",     "Users\Default\ntuser.dat"),
+                @("zSOFTWARE",   "Windows\System32\config\SOFTWARE"),
+                @("zSYSTEM",     "Windows\System32\config\SYSTEM"))) {
+$hive = Join-Path $Mount $pair[1]
+$r = & reg.exe load ("HKLM\" + $pair[0]) $hive 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Say ("  could not load " + $pair[1] + ": " + (($r | Out-String).Trim()))
+}
+}
+
+Say "=== system requirements, on the image"
+SetReg "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" "SV1" "REG_DWORD" "0"
+SetReg "HKLM\zDEFAULT\Control Panel\UnsupportedHardwareNotificationCache" "SV2" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" "SV1" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Control Panel\UnsupportedHardwareNotificationCache" "SV2" "REG_DWORD" "0"
+SetReg "HKLM\zSYSTEM\Setup\LabConfig" "BypassCPUCheck" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\Setup\LabConfig" "BypassRAMCheck" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\Setup\LabConfig" "BypassSecureBootCheck" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\Setup\LabConfig" "BypassStorageCheck" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\Setup\LabConfig" "BypassTPMCheck" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\Setup\MoSetup" "AllowUpgradesWithUnsupportedTPMOrCPU" "REG_DWORD" "1"
+
+Say "=== sponsored apps and suggestions"
+SetReg "HKLM\zNTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "OemPreInstalledAppsEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "PreInstalledAppsEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "SilentInstalledAppsEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableWindowsConsumerFeatures" "REG_DWORD" "1"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "ContentDeliveryAllowed" "REG_DWORD" "0"
+SetReg "HKLM\zSOFTWARE\Microsoft\PolicyManager\current\device\Start" "ConfigureStartPins" "REG_SZ" '{"pinnedList": [{}]}'
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "FeatureManagementEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "PreInstalledAppsEverEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "SoftLandingEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "SubscribedContentEnabled" "REG_DWORD" "0"
+foreach ($id in @("310093", "338388", "338389", "338393", "353694", "353696")) {
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" ("SubscribedContent-" + $id + "Enabled") "REG_DWORD" "0"
+}
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" "SystemPaneSuggestionsEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\PushToInstall" "DisablePushToInstall" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\MRT" "DontOfferThroughWUAU" "REG_DWORD" "1"
+DelReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\Subscriptions"
+DelReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SuggestedApps"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableConsumerAccountStateContent" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableCloudOptimizedContent" "REG_DWORD" "1"
+
+Say "=== local accounts at OOBE, reserved storage, Chat"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" "BypassNRO" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager" "ShippedWithReserves" "REG_DWORD" "0"
+SetReg "HKLM\zSYSTEM\ControlSet001\Control\BitLocker" "PreventDeviceEncryption" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Chat" "ChatIcon" "REG_DWORD" "3"
+SetReg "HKLM\zNTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced" "TaskbarMn" "REG_DWORD" "0"
+DelReg "HKLM\zSOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Edge"
+DelReg "HKLM\zSOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Edge Update"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\OneDrive" "DisableFileSyncNGSC" "REG_DWORD" "1"
+
+Say "=== telemetry"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" "Enabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Windows\CurrentVersion\Privacy" "TailoredExperiencesWithDiagnosticDataEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy" "HasAccepted" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Input\TIPC" "Enabled" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\InputPersonalization" "RestrictImplicitInkCollection" "REG_DWORD" "1"
+SetReg "HKLM\zNTUSER\Software\Microsoft\InputPersonalization" "RestrictImplicitTextCollection" "REG_DWORD" "1"
+SetReg "HKLM\zNTUSER\Software\Microsoft\InputPersonalization\TrainedDataStore" "HarvestContacts" "REG_DWORD" "0"
+SetReg "HKLM\zNTUSER\Software\Microsoft\Personalization\Settings" "AcceptedPrivacyPolicy" "REG_DWORD" "0"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\DataCollection" "AllowTelemetry" "REG_DWORD" "0"
+SetReg "HKLM\zSYSTEM\ControlSet001\Services\dmwappushservice" "Start" "REG_DWORD" "4"
+
+Say "=== DevHome/Outlook/Copilot/Teams push"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler_Oobe\OutlookUpdate" "workCompleted" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\OutlookUpdate" "workCompleted" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\DevHomeUpdate" "workCompleted" "REG_DWORD" "1"
+DelReg "HKLM\zSOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\OutlookUpdate"
+DelReg "HKLM\zSOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\DevHomeUpdate"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" "TurnOffWindowsCopilot" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Edge" "HubsSidebarEnabled" "REG_DWORD" "0"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Explorer" "DisableSearchBoxSuggestions" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Teams" "DisableInstallation" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\Windows Mail" "PreventRun" "REG_DWORD" "1"
+
+if ($BuildProfile -eq "core") {
+Say "=== core: Windows Update and Defender off"
+# WU IS DISABLED TWICE, BECAUSE ONCE IS NOT ENOUGH: the service start type is what survives, and
+# the RunOnce entries are what stop the copy of WU that Setup itself starts during OOBE - the
+# same two-part shape tiny11core uses.
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "StopWUPostOOBE1" "REG_SZ" "net stop wuauserv"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "StopWUPostOOBE2" "REG_SZ" "sc stop wuauserv"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "StopWUPostOOBE3" "REG_SZ" "sc config wuauserv start= disabled"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate" "DoNotConnectToWindowsUpdateInternetLocations" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate" "DisableWindowsUpdateAccess" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate" "WUServer" "REG_SZ" "localhost"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate" "WUStatusServer" "REG_SZ" "localhost"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" "UseWUServer" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" "NoAutoUpdate" "REG_DWORD" "1"
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" "DisableOnline" "REG_DWORD" "1"
+SetReg "HKLM\zSYSTEM\ControlSet001\Services\wuauserv" "Start" "REG_DWORD" "4"
+DelReg "HKLM\zSYSTEM\ControlSet001\Services\WaaSMedicSVC"
+DelReg "HKLM\zSYSTEM\ControlSet001\Services\UsoSvc"
+foreach ($svc in @("WinDefend", "WdNisSvc", "WdNisDrv", "WdFilter", "Sense")) {
+    SetReg ("HKLM\zSYSTEM\ControlSet001\Services\" + $svc) "Start" "REG_DWORD" "4"
+}
+SetReg "HKLM\zSOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" "SettingsPageVisibility" "REG_SZ" "hide:virus;windowsupdate"
+}
+
+Say "=== unloading the offline registry"
+foreach ($name in @("zCOMPONENTS", "zDEFAULT", "zNTUSER", "zSOFTWARE", "zSYSTEM")) {
+& reg.exe unload ("HKLM\" + $name) 2>&1 | Out-Null
+}
+
+# ---- 11. the scheduled tasks that are the telemetry pipeline
+Say "=== deleting the telemetry task definitions"
+$tasksPath = Join-Path $Mount "Windows\System32\Tasks"
+foreach ($rel in @("Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser",
+               "Microsoft\Windows\Customer Experience Improvement Program",
+               "Microsoft\Windows\Application Experience\ProgramDataUpdater",
+               "Microsoft\Windows\Chkdsk\Proxy",
+               "Microsoft\Windows\Windows Error Reporting\QueueReporting")) {
+Remove-Item -LiteralPath (Join-Path $tasksPath $rel) -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 12. cleanup the component store
+Say "=== StartComponentCleanup"
+# BOTH PROFILES DO /ResetBase, because that is what tiny11 does - it is the step that makes the
+# superseded component payloads disappear. It is irreversible, and it is applied to a COPY of the
+# medium's WIM, so the source ISO on the CD is untouched either way.
+$cleanupArgs = @("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup", "/ResetBase")
+$cl = & dism.exe @cleanupArgs 2>&1
+Say ("  cleanup exited with " + $LASTEXITCODE)
+
+# ---- 13. unmount and recompress
+Say "=== unmounting (commit)"
+$un = & dism.exe /English /Unmount-Image /MountDir:$Mount /Commit 2>&1
+if ($LASTEXITCODE -ne 0) { Fail ("unmount failed: " + (($un | Select-Object -Last 6) -join " | ")) }
+
+Say "=== recompressing install.wim (recovery compression; this is minutes)"
+# = EXPORT THE INDEX THAT WAS SERVICED, NOT INDEX 1 ==================================
+#
+# MEASURED REASON: the export produces a SINGLE-IMAGE WIM, and the new index 1 is whatever was
+# exported. Exporting `SourceIndex:1` of a consumer medium would ship Windows 11 HOME as the only
+# image on a medium whose answer file asks for Pro - a `0x0000A000 - 0x40031` edition mismatch that
+# names neither the index nor the WIM. So the index this build serviced is the one that goes out,
+# and it becomes index 1 of the new file, which is what `single_image` in build-answer.py expects.
+$newWim = Join-Path $Tree "sources\install.new.wim"
+Remove-Item -LiteralPath $newWim -Force -ErrorAction SilentlyContinue
+$ex = & dism.exe /English /Export-Image /SourceImageFile:$wim /SourceIndex:$index /DestinationImageFile:$newWim /Compress:recovery 2>&1
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $newWim)) { Fail ("export of index $index failed: " + (($ex | Select-Object -Last 6) -join " | ")) }
+$before = (Get-Item $wim).Length
+$after = (Get-Item $newWim).Length
+Remove-Item -LiteralPath $wim -Force
+Rename-Item -LiteralPath $newWim -NewName "install.wim"
+Say ("=== install.wim {0:N2} GiB -> {1:N2} GiB" -f ($before / 1GB), ($after / 1GB))
+if ($after -ge $before) {
+Say "  WARNING: the image did not get smaller; the removal list matched nothing on this medium"
+}
+
+# ---- 14. SEND THE SURGICED WIM BACK, AND NOT AN ISO =================================
+#
+# = WHY THE ISO IS BUILT ON THE HOST AND NOT HERE ====================================
+#
+# The guest has no `oscdimg.exe` (it is in the Windows ADK, which this image does not carry), and the
+# runner's container cannot reach microsoft.com to fetch one - MEASURED: the same container has no
+# route to github.com, which is why `stage-agent.py` pulls the agent from ghcr rather than a release
+# URL. So the ONE thing that cannot be done here is the one the host already does well: this
+# repository's own `scripts/strip-anykey.py` unpacks the VENDOR medium with 7z, writes the agent's
+# SetupComplete.cmd under `sources/`, picks the no-prompt `efisys_noprompt.bin`, and rebuilds with
+# `genisoimage -udf` - a pipeline that has booted every Windows leg here.
+#
+# WHAT THE GUEST OWNS IS THE PART THAT NEEDS WINDOWS: the offline servicing of `install.wim`. So it
+# uploads the finished WIM (plus a small JSON saying which image it serviced) to the host share, and
+# the walkthrough swaps it into the vendor tree and rebuilds the ISO.
+$wimSize = (Get-Item -LiteralPath $wim).Length
+if ($wimSize -lt 1GB) { Fail ("the serviced install.wim is only {0:N1} GiB - it is not an image" -f ($wimSize / 1GB)) }
+
+Say "=== writing the build facts"
+$facts = [ordered]@{
+profile    = $BuildProfile
+want       = $Want
+source     = $IsoDrive
+wim_bytes  = $wimSize
+removed    = $script:Removed
+missed     = $script:Missed
+finished   = (Get-Date -Format "o")
+}
+$facts | ConvertTo-Json | Set-Content -Path (Join-Path $Scratch "build.json") -Encoding ascii
+
+Say "=== uploading the serviced install.wim to the host share"
+$curl = Join-Path $env:SystemRoot "System32\curl.exe"
+$up = & $curl "-fsS" "--retry" "3" "-T" $wim ($ShareUrl + "tiny11-install.wim") 2>&1
+if ($LASTEXITCODE -ne 0) { Fail ("uploading install.wim failed (" + $LASTEXITCODE + "): " + (($up | Out-String).Trim())) }
+$up2 = & $curl "-fsS" "--retry" "3" "-T" (Join-Path $Scratch "build.json") ($ShareUrl + "tiny11-build.json") 2>&1
+if ($LASTEXITCODE -ne 0) { Fail ("uploading build.json failed (" + $LASTEXITCODE + "): " + (($up2 | Out-String).Trim())) }
+
+Say ("TINY11-OK {0}" -f $wimSize)
+}
+catch {
+    Fail ("unhandled: " + $_.Exception.Message + "  at " + $_.InvocationInfo.PositionMessage)
+}

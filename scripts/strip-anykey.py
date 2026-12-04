@@ -333,6 +333,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", required=True)
+    # = SWAP IN A SERVICED install.wim ==========================================
+    #
+    # `tiny11-build.yml` services install.wim in a Windows guest and hands the result back here. The
+    # rebuild is otherwise untouched: the vendor tree's boot.wim, boot images and fonts stay, so this
+    # is the same medium every other leg boots with one file replaced. Without this option the tool
+    # republishes the vendor medium unchanged, which is what `artifacts-publish.yml` uses it for today.
+    ap.add_argument("--wim", default="",
+                    help="replace the vendor sources/install.wim with this serviced one before "
+                         "rebuilding")
     args = ap.parse_args()
     if not os.path.exists(args.iso):
         raise SystemExit("no ISO at %s" % args.iso)
@@ -347,6 +356,24 @@ def main():
             shutil.copyfile(args.iso, args.out)
             return
         print("  found: %s" % ", ".join("%s -> %s" % (k, v) for k, v in got.items()))
+        if args.wim:
+            # = THE SERVICED WIM REPLACES THE VENDOR ONE, BY NAME, IN PLACE =====
+            #
+            # It must land at `sources/install.wim` because that is the path Setup reads, and the
+            # vendor medium's own tree is what carries boot.wim and the boot images the surgery
+            # deliberately did not touch. A WIM that is not an image is refused here rather than
+            # booted: the size floor is the same order as the vendor's (~1 GiB or more).
+            import os as _os
+            if not _os.path.exists(args.wim):
+                raise SystemExit("no serviced WIM at %s" % args.wim)
+            target = next((_os.path.join(dp, f) for dp, _dn, fs in _os.walk(root)
+                           for f in fs if _os.path.relpath(_os.path.join(dp, f), root)
+                           .replace(_os.sep, "/").lower() == "sources/install.wim"), None)
+            if target is None:
+                raise SystemExit("the vendor tree has no sources/install.wim to replace")
+            before = _os.path.getsize(target)
+            print("  swapping install.wim: %d bytes -> %d bytes" % (before, _os.path.getsize(args.wim)))
+            shutil.copyfile(args.wim, target)
         # = THE GUEST AGENT'S AT-BOOT INSTALLER GOES ON THE MEDIUM ITSELF ==========
         #
         # `$OEM$\$$\Setup\Scripts\SetupComplete.cmd` is run ONCE by Setup, after the image is

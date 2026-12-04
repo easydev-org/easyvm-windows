@@ -104,6 +104,43 @@ PROFILES = {
         # not install without it. Windows 10's own tree is what the guest can load.
         "drivers": ["w10", "w11", "2k19"],
     },
+    # = THE TWO tiny11 PROFILES ==========================================================
+    #
+    # A tiny11 medium is a CONSUMER Windows 11 medium whose install.wim has been serviced down to the
+    # ONE image that was edited: the export in `tiny11/steps/build.ps1` writes a single-image WIM, so
+    # the medium behaves exactly like the IoT LTSC evaluation disc that produced `0x40031` when it was
+    # given an `<InstallFrom>` it could not match. So these are `single_image`: no selector is written,
+    # and Setup installs the only image it has.
+    #
+    # THE KEY IS THE GENERIC PRO KEY AND IT IS HARMLESS HERE. A single-image WIM that is already "Pro"
+    # needs no key to SELECT an edition - there is nothing to select - so the key is not sent at all
+    # (the profile's `key` is empty and `__PRODUCT_KEY_BLOCK__` is omitted). Sending the Pro key to a
+    # serviced image whose edition name may have been rewritten by the surgery is the one thing that
+    # WOULD produce an edition mismatch, so it is not sent.
+    #
+    # A SERVICED MEDIUM IS STILL A WINDOWS 11 MEDIUM, so the TPM/Secure Boot bypasses stay: the
+    # surgery does not touch the checks, and OVMF_CODE_4M.fd has no Microsoft keys.
+    "win11-tiny": {
+        "key": "",
+        "want": "Windows 11 Pro",
+        "arch": "amd64",
+        "labconfig": True,
+        "select": "index",
+        "single_image": True,
+        "drivers": ["w11", "w10", "2k19"],
+    },
+    # tiny11core is the SAME medium shape with a more aggressive surgery behind it, so its answer CD
+    # is identical. It is a separate row because the TAG is separate and a reader of a workflow should
+    # see which build an artifact came from without opening it.
+    "win11-core": {
+        "key": "",
+        "want": "Windows 11 Pro",
+        "arch": "amd64",
+        "labconfig": True,
+        "select": "index",
+        "single_image": True,
+        "drivers": ["w11", "w10", "2k19"],
+    },
     "win11iot-ltsc": {
         # THE **IoT** LTSC KEY, WHICH IS NOT THE LTSC KEY, AND THE DIFFERENCE COST A RUN.
         #

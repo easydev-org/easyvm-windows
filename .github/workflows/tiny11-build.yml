@@ -1,0 +1,231 @@
+name: tiny11-build
+
+# BUILD A REAL tiny11 OR tiny11core MEDIUM FROM THE VENDOR ISO - OFFLINE IMAGE SURGERY, NOT A DEBLOAT.
+#
+# = WHAT THIS PRODUCES ==================================================================
+#
+#     iso-tiny11        a Windows 11 medium whose install.wim has tiny11's removals applied
+#     answer-tiny11     the single-image answer CD that medium installs with
+#
+# (and with profile=core, the same two tagged -core). The medium is made by BOOTING a Windows guest
+# this repository already published (`windows-11`), attaching the VENDOR medium beside it, and
+# servicing `install.wim` there with DISM: mount, remove Appx/Edge/OneDrive, edit the offline
+# registry, StartComponentCleanup/ResetBase, recompress. That is what tiny11 IS. It is not a script
+# that runs after Windows is installed.
+#
+# = WHY A GUEST, AND WHY THE ISO IS BUILT HERE ==========================================
+#
+# THE SURGERY NEEDS WINDOWS. Removing a provisioned Appx package also deregisters it in the image's
+# own COMPONENTS/SOFTWARE hives, and `reg load` needs a Windows kernel - `wimlib-imagex` on Linux can
+# edit files but not that state. So the guest does the surgery.
+#
+# THE ISO IS BUILT ON THE RUNNER. The guest has no `oscdimg.exe` and the runner's container cannot
+# reach microsoft.com to fetch one (measured: it cannot reach github.com either, which is why the
+# agent comes from ghcr). So the guest UPLOADS the serviced install.wim and the runner rebuilds the
+# medium with `scripts/strip-anykey.py` - the same unpack/`$OEM$`/`genisoimage -udf` path that has
+# booted every Windows leg in this repository.
+#
+# = THE TWO STAGES ======================================================================
+#
+#   build    the walkthrough in `tiny11/steps/build.py`: boot the builder, run the surgery, take the
+#            WIM back, rebuild the medium, publish `iso-tiny11` (+ `iso-tiny11core` for core).
+#   answer   AFTER the medium exists: `build-answer.sh` for the `single_image` profile, because a
+#            one-image WIM must install with NO <InstallFrom> selector - the `0x40031` the IoT LTSC
+#            medium paid for.
+#
+# THE BUILD IS SERIAL IN ONE MATRIX ROW PER PROFILE so `tiny11` and `core` never compete for a KVM.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "tiny11 (reversible-ish: WU/Defender/WinRE stay) or core (aggressive)"
+        type: choice
+        options: [tiny11, core]
+        default: tiny11
+      disks_repository:
+        description: "the ghcr repository that holds the builder and receives the medium"
+        default: "easydev-org/easyvm-windows"
+      daemon_image_tag:
+        description: "the easyvm daemon image"
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        description: "the easyvm-client image (carries easyvm-run-async, 7z, genisoimage, wimtools)"
+        default: "v0.0.5-rc5"
+      builder_tag:
+        description: "the PUBLISHED windows disk used as the builder (must be agent-capable)"
+        default: "windows-11"
+      source_tag:
+        description: "the VENDOR medium to service"
+        default: "iso-windows-11"
+
+concurrency:
+  group: tiny11-build-${{ inputs.profile }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  medium:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc5
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: tiny11-build-${{ inputs.profile }}
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "tiny11-medium-${{ inputs.profile }}",
+            "script": "tiny11/steps/build-${{ inputs.profile == 'core' && 'core' || 'tiny11' }}.py",
+            "assets": {
+              "windows.iso": "${{ inputs.source_tag }}",
+              "disk.raw": "${{ inputs.builder_tag }}"
+            },
+            "pull": "",
+            "out": "tiny11-install.wim",
+            "publish": "wim-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}",
+            "seed": "",
+            "timeout": 240
+          }
+        ]
+
+  iso:
+    # = THE MEDIUM REBUILD, ON ubuntu-latest BECAUSE THAT IS WHERE THE TOOLS ARE ==========
+    #
+    # MEASURED: the walkthrough runs in the CLIENT container, which carries no 7z, no genisoimage and
+    # no xorriso - it is python + tesseract + libguestfs + the docker CLI. `artifacts-publish.yml`
+    # installs `p7zip-full genisoimage xorriso` on ubuntu-latest for exactly this job, and this stage
+    # reuses that proven path: `strip-anykey.py` unpacks the VENDOR medium, swaps in the serviced
+    # install.wim, writes the agent's SetupComplete under `sources/`, picks the no-prompt EFI loader
+    # and rebuilds with `genisoimage -udf`, then verifies both boot entries survived.
+    needs: medium
+    if: always() && needs.medium.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the tools the medium rebuild needs
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full genisoimage xorriso wimtools
+
+      - name: pull the serviced WIM and the VENDOR medium it replaces in
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cd "$GITHUB_WORKSPACE/work"
+          # THE SERVICED WIM (from the medium stage's publish tag)
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" \
+            "wim-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}" serviced.wim
+          ls -l serviced.wim
+          # THE VENDOR MEDIUM, WHICH SUPPLIES boot.wim, the fonts and the boot images
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" \
+            "${{ inputs.source_tag }}" windows.tar
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf windows.tar 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2)
+          n=$(printf '%s\n' "$added" | grep -c . || true)
+          if [ "$n" = "0" ]; then mv windows.tar vendor.iso; else mv "$added" vendor.iso; rm -f windows.tar; fi
+          rm -f "$before"
+          ls -l vendor.iso
+
+      - name: rebuild the medium with the serviced image
+        run: |
+          set -eu
+          python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" \
+            --iso "$GITHUB_WORKSPACE/work/vendor.iso" \
+            --wim "$GITHUB_WORKSPACE/work/serviced.wim" \
+            --out "$GITHUB_WORKSPACE/work/tiny11.iso"
+          ls -l "$GITHUB_WORKSPACE/work/tiny11.iso"
+
+      - name: publish the medium
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          token: ${{ github.token }}
+          repository: ${{ inputs.disks_repository }}
+          tag: "iso-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}"
+          path: "${{ github.workspace }}/work/tiny11.iso"
+
+  answer:
+    needs: iso
+    if: always() && needs.iso.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the tools the answer CD needs
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full xorriso wimtools
+
+      - name: pull the built medium and the driver CD
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cd "$GITHUB_WORKSPACE/work"
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" \
+            "iso-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}" medium.tar
+          # THE TAG MAY BE THE ISO OR A TAR AROUND IT - the same two shapes every asset here has had.
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf medium.tar 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2)
+          n=$(printf '%s\n' "$added" | grep -c . || true)
+          if [ "$n" = "0" ]; then mv medium.tar windows.iso; else mv "$added" windows.iso; rm -f medium.tar; fi
+          rm -f "$before"
+          ls -l windows.iso
+          echo "=== volume id: $(dd if=windows.iso bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
+
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" iso-virtio-win virtio-win.tar
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf virtio-win.tar 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2)
+          n=$(printf '%s\n' "$added" | grep -c . || true)
+          if [ "$n" = "0" ]; then mv virtio-win.tar virtio-win.iso; else mv "$added" virtio-win.iso; rm -f virtio-win.tar; fi
+          rm -f "$before"
+          ls -l virtio-win.iso
+
+      - name: build the single-image answer CD for this profile
+        run: |
+          set -eu
+          family="${{ inputs.profile == 'core' && 'win11-core' || 'win11-tiny' }}"
+          sh "$GITHUB_WORKSPACE/scripts/build-answer.sh" \
+            "$family" \
+            "$GITHUB_WORKSPACE/work/windows.iso" \
+            "$GITHUB_WORKSPACE/work/virtio-win.iso" \
+            "$GITHUB_WORKSPACE/work/answer.iso"
+
+      - name: publish the answer CD
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          token: ${{ github.token }}
+          repository: ${{ inputs.disks_repository }}
+          tag: "${{ inputs.profile == 'core' && 'answer-tiny11core' || 'answer-tiny11' }}"
+          path: "${{ github.workspace }}/work/answer.iso"
