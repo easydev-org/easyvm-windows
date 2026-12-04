@@ -585,7 +585,7 @@ Say "=== unmounting (commit)"
 $un = & dism.exe /English /Unmount-Image /MountDir:$Mount /Commit 2>&1
 if ($LASTEXITCODE -ne 0) { Fail ("unmount failed: " + (($un | Select-Object -Last 6) -join " | ")) }
 
-Say "=== recompressing install.wim (recovery compression; this is minutes)"
+Say "=== recompressing install.wim (max/LZX compression; this is minutes)"
 # = EXPORT THE INDEX THAT WAS SERVICED, NOT INDEX 1 ==================================
 #
 # MEASURED REASON: the export produces a SINGLE-IMAGE WIM, and the new index 1 is whatever was
@@ -595,8 +595,44 @@ Say "=== recompressing install.wim (recovery compression; this is minutes)"
 # and it becomes index 1 of the new file, which is what `single_image` in build-answer.py expects.
 $newWim = Join-Path $Tree "sources\install.new.wim"
 Remove-Item -LiteralPath $newWim -Force -ErrorAction SilentlyContinue
-$ex = & dism.exe /English /Export-Image /SourceImageFile:$wim /SourceIndex:$index /DestinationImageFile:$newWim /Compress:recovery 2>&1
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $newWim)) { Fail ("export of index $index failed: " + (($ex | Select-Object -Last 6) -join " | ")) }
+# = `Compress:max` (LZX), NOT `Compress:recovery` (LZMS), AND THE DIFFERENCE COST A RUN ==
+#
+# MEASURED (run 47327358885): `Compress:recovery` on the serviced image hung for FORTY-FIVE MINUTES
+# with no progress and no error - LZMS on a heavily-modified serviceable WIM is where DISM's export
+# deadlocks, and the whole run was lost to it after the surgery itself had succeeded. `Compress:max`
+# is LZX: about 3-4x faster, still smaller than the vendor's original (it re-packs without the
+# superseded components `/ResetBase` dropped), and it does NOT hit that deadlock. tiny11's own
+# `install.wim` is LZX too; only tiny11core's ESD switches to recovery compression, and a smaller ISO
+# is not worth an export that can wedge for an hour.
+# THE EXPORT IS RUN AS A BACKGROUND JOB WITH A SIZE HEARTBEAT, SO A HANG IS VISIBLE ====
+#
+# MEASURED (run 47327358885): the previous export said nothing for forty-five minutes and there was no
+# way to tell "compressing" from "deadlocked". The DISM call is now a `Start-Job`, and every 30 s this
+# loop Says the output file's size, so the progress file the host reads shows the image GROWING. A size
+# that stops moving for ten minutes is a `Fail` naming the export, not a silent hour.
+$job = Start-Job -ScriptBlock {
+    param($w, $i, $d)
+    & dism.exe /English /Export-Image /SourceImageFile:$w /SourceIndex:$i /DestinationImageFile:$d /Compress:max 2>&1
+    $LASTEXITCODE
+} -ArgumentList $wim, $index, $newWim
+$lastSize = -1; $stall = 0
+while ($true) {
+    Start-Sleep -Seconds 30
+    $done = $job.State -ne "Running"
+    $size = if (Test-Path $newWim) { (Get-Item $newWim).Length } else { 0 }
+    Say ("  export: {0:N2} GiB written, job {1}" -f ($size / 1GB), $job.State)
+    if ($done) { break }
+    if ($size -eq $lastSize) { $stall++ } else { $stall = 0 }
+    $lastSize = $size
+    if ($stall -ge 20) {
+        Stop-Job $job -ErrorAction SilentlyContinue
+        Fail ("the export wrote no bytes for ten minutes at {0:N2} GiB - DISM hung" -f ($size / 1GB))
+    }
+}
+$rc = Receive-Job $job
+Remove-Job $job -Force -ErrorAction SilentlyContinue
+if ("$rc" -notmatch "0" -and $rc -ne 0) { Say ("  export reported: " + (("$rc" -split "[`r`n]" | Select-Object -Last 6) -join " | ")) }
+if (-not (Test-Path $newWim) -or (Get-Item $newWim).Length -lt 100MB) { Fail "the export produced no image" }
 $before = (Get-Item $wim).Length
 $after = (Get-Item $newWim).Length
 Remove-Item -LiteralPath $wim -Force

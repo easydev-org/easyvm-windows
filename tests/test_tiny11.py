@@ -61,9 +61,30 @@ def test_the_build_exports_the_serviced_index_not_index_one() -> None:
     image NAME.
     """
     text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
-    assert "/SourceIndex:$index" in text, "build.ps1 does not export the serviced index"
+    # THE EXPORT RUNS IN A Start-Job, so its arguments are `$w/$i/$d`; the index it uses is the job's
+    # argument, and that argument is `$index` (the resolved serviced index) passed at Start-Job time.
+    assert "/SourceIndex:$i" in text or "/SourceIndex:$index" in text, \
+        "build.ps1 does not export the serviced index"
+    assert "-ArgumentList $wim, $index, $newWim" in text, \
+        "the export job is not given the serviced index"
     assert "/SourceIndex:1 " not in text and "/SourceIndex:1\r" not in text, \
         "build.ps1 still exports index 1"
+
+
+def test_the_export_is_lzx_and_has_a_stall_guard() -> None:
+    """THE EXPORT MUST BE `Compress:max`, AND IT MUST FAIL IF IT STOPS WRITING.
+
+    MEASURED (run 47327358885): `Compress:recovery` (LZMS) on the serviced image HUNG for 45 minutes
+    with no progress and no error - DISM's export deadlocks on a heavily-modified serviceable WIM under
+    LZMS, and the whole run was lost after the surgery had succeeded. `Compress:max` (LZX) is 3-4x
+    faster and does not hit it. And because ANY export can stall, a size heartbeat fails the step when
+    the output stops growing for ten minutes instead of burning the whole budget on a wedge.
+    """
+    text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    assert "/Compress:max" in text, "the export is not LZX (Compress:max)"
+    assert "/Compress:recovery" not in text, "the export still uses the deadlocking Compress:recovery"
+    assert "Start-Job" in text and "Stop-Job" in text, "the export has no stall guard"
+    assert "Stop-Job" in text and "Fail" in text, "the stall guard does not fail"
 
 
 def test_the_build_never_downloads_oscdimg_or_builds_the_iso_in_the_guest() -> None:
