@@ -18,7 +18,7 @@
     = WHAT EACH PROFILE DOES =========================================================
 
       tiny11       the app set, Edge, OneDrive, the sponsored/OOBE registry, the telemetry task
-                   definitions, then `StartComponentCleanup /ResetBase` and a recompressed image.
+                   definitions, then `StartComponentCleanup` (no /ResetBase) and a recompressed image.
                    Windows Update, Defender, WinRE and the component store all stay.
 
       core         tiny11 PLUS: optional system packages (IE optional, handwriting/OCR/speech
@@ -585,10 +585,20 @@ Remove-Item -LiteralPath (Join-Path $tasksPath $rel) -Recurse -Force -ErrorActio
 
 # ---- 12. cleanup the component store
 Say "=== StartComponentCleanup"
-# BOTH PROFILES DO /ResetBase, because that is what tiny11 does - it is the step that makes the
-# superseded component payloads disappear. It is irreversible, and it is applied to a COPY of the
-# medium's WIM, so the source ISO on the CD is untouched either way.
-$cleanupArgs = @("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup", "/ResetBase")
+# = /ResetBase IS CORE-ONLY, AND THAT IS BOTH THE DESIGN AND THE PERFORMANCE ==========
+#
+# tiny11 (the non-core profile) is meant to be the REVERSIBLE build: Windows Update, Defender, WinRE
+# and the component store all stay, so features and languages can still be added back. `/ResetBase`
+# is exactly what makes a build irreversible, so it does not belong here - and MEASURED, it is also
+# what turned `Dismount /Commit` into a 34-minute rewrite of the whole component store in runs
+# 47327358885 and 47351185568, which is most of a build's wall-clock.
+#
+# core keeps `/ResetBase` because dropping it is the point of core: the component store is pruned and
+# what is gone cannot be serviced back. It is applied to a COPY of the medium's WIM either way, so the
+# vendor ISO on the CD is never touched.
+$cleanupArgs = @("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup")
+if ($BuildProfile -eq "core") { $cleanupArgs += "/ResetBase" }
+Say ("  cleanup: " + ($cleanupArgs -join " "))
 $cl = & dism.exe @cleanupArgs 2>&1
 Say ("  cleanup exited with " + $LASTEXITCODE)
 

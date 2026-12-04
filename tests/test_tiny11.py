@@ -71,6 +71,22 @@ def test_the_build_exports_the_serviced_index_not_index_one() -> None:
         "build.ps1 still exports index 1"
 
 
+def test_resetbase_is_core_only() -> None:
+    """`/ResetBase` MUST BE GATED ON THE CORE PROFILE - IT IS THE IRREVERSIBLE STEP AND THE SLOW ONE.
+
+    tiny11 is the reversible build (WU/Defender/WinRE/component store all stay); `/ResetBase` is what
+    removes that reversibility, so it belongs to core alone. MEASURED, it is also what made
+    `Dismount /Commit` a 34-minute rewrite in runs 47327358885 and 47351185568.
+    """
+    text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    # The literal /ResetBase may appear in comments; the ADD to the arg array must be guarded.
+    assert 'if ($BuildProfile -eq "core") { $cleanupArgs += "/ResetBase" }' in text, \
+        "/ResetBase is not gated on the core profile"
+    # And the base array must NOT carry it unconditionally.
+    assert '@("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup")' in text, \
+        "the cleanup arg array is not the no-ResetBase base"
+
+
 def test_the_export_is_lzx_and_has_a_stall_guard() -> None:
     """THE EXPORT MUST BE `Compress:max`, AND IT MUST FAIL IF IT STOPS WRITING.
 
