@@ -119,19 +119,32 @@ async def _agent(vm, path, *, body=None, timeout=60.0):
     A `try/except` around a wait would be the failure mode the whole family forbids; this raises when
     the budget runs out.
     """
+    # = THE `except` MUST NOT SWALLOW THE DEADLINE ==========================================
+    #
+    # MEASURED (run 47311924784): this helper caught `Exception` INSIDE a `budget`, so when the
+    # budget's `asyncio.timeout` fired it raised `StepTimeout` (an `Exception`) into the `except`,
+    # the loop swallowed it and slept again - and the fetch hung for twenty-four minutes with a 180 s
+    # budget that never took effect. That is the exact failure the family forbids, hiding in a helper.
+    #
+    # SO THERE IS NO `try` AROUND THE BUDGET. `budget` cancels the body where it stands and raises
+    # `StepTimeout` OUT of this function; the only thing retried is the loop, and its sleep is
+    # `step.sleep`, which itself raises at the deadline. A connection not yet adopted is an
+    # `EasyVMError` from `vm.agent` - and it is retried by narrowing the `except` to that, WITHOUT
+    # catching anything that represents cancellation.
+    from easyvm import EasyVMError
     async with budget(timeout, "the builder's agent") as step:
         while True:
             try:
                 # = ANY ANSWER IS THE ANSWER, INCLUDING EXIT STATUS 0 ==================
                 #
                 # `vm.agent("/exec")` returns a CommandResult whose `status` is the COMMAND'S exit
-                # code, so 0 means "it ran and succeeded" - the common, healthy case. Only a raised
-                # EasyVMError means the reverse channel has no adopted connection yet, and that is
-                # the one condition worth retrying.
+                # code, so 0 means "it ran and succeeded" - the common, healthy case. Only an
+                # `EasyVMError` means the reverse channel has no adopted connection yet.
                 return await vm.agent(path, body=body, timeout=min(120.0, timeout))
-            except Exception:  # noqa: BLE001 - "no adopted connection yet" is not a failure
-                pass
-            await step.sleep(3)
+            except EasyVMError:
+                # "no adopted connection yet" is the one condition worth retrying. A
+                # `StepTimeout`/`CancelledError` is NOT an `EasyVMError` and propagates.
+                await step.sleep(3)
 
 
 async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
@@ -241,16 +254,21 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # base64 argument - see above).
     log_step("fetch the surgery into the builder from the share")
     share = "http://172.30.0.1:8080/shared/"
-    fetch = (
-        "if not exist C:\\tiny11 mkdir C:\\tiny11"
-        " && curl.exe -fsS " + share + "tiny11-build.ps1 -o C:\\tiny11\\build.ps1"
-        " && curl.exe -fsS " + share + "tiny11-config.json -o C:\\tiny11\\config.json"
-        " && dir C:\\tiny11"
-    )
-    r = await _agent(vm, "/exec", timeout=180.0, body={"sh": fetch})
-    if r.status != 0:
-        raise SystemExit("fetching the surgery into the builder failed: %r" % (r.output or "")[:500])
-    log_step("the surgery is on the builder", (r.output or "").strip()[-160:])
+    # = TWO SEPARATE DOWNLOADS, EACH ITS OWN EXEC WITH `--max-time` ========================
+    #
+    # ONE chained `&& dir` command is one opaque step: if it hangs, nothing says WHICH file or WHY,
+    # and (before the `_agent` fix) it could hang past its budget. `--max-time 90` also bounds curl
+    # itself, so a half-open connection is a numbered failure instead of a wait. And the script is
+    # fetched FIRST: a script without its config would build the DEFAULT profile.
+    for name, dest, budget_s in (("tiny11-build.ps1", "C:\\tiny11\\build.ps1", 180.0),
+                                 ("tiny11-config.json", "C:\\tiny11\\config.json", 120.0)):
+        cmd = ("if not exist C:\\tiny11 mkdir C:\\tiny11 & "
+               "curl.exe -fsS --max-time 90 --retry 3 " + share + name + " -o " + dest +
+               " & if exist " + dest + " (echo OK " + name + ") else (echo MISSING " + name + ")")
+        r = await _agent(vm, "/exec", timeout=budget_s, body={"sh": cmd})
+        if r.status != 0 or "MISSING" in (r.output or ""):
+            raise SystemExit("fetching %s into the builder failed: %r" % (name, (r.output or "")[:500]))
+        log_step("fetched into the builder", (r.output or "").strip()[-80:])
 
     # = START IT DETACHED, THEN WATCH ITS LOG ===========================================
     #

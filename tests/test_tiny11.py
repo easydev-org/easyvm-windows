@@ -182,7 +182,35 @@ def test_the_build_has_a_real_deadline_around_the_surgery() -> None:
     assert "budget(SURGERY_BUDGET" in text, "the surgery wait has no budget"
     assert "budget(SURGERY_BUDGET" in text and '"the offline surgery"' in text, \
         "the surgery budget does not name what it is waiting for"
-    assert "asyncio.timeout" not in text, "the leg reimplements the budget with asyncio.timeout"
+    # A MENTION IN A COMMENT IS THE EXPLANATION; an `asyncio.timeout(` CALL is a reimplementation.
+    assert "asyncio.timeout(" not in text, "the leg reimplements the budget with asyncio.timeout"
+
+
+def test_the_agent_helper_does_not_swallow_the_budget() -> None:
+    """THE RETRY HELPER MUST NOT CATCH THE DEADLINE, WHICH IS THE BUG THAT HUNG A RUN.
+
+    MEASURED (run 47311924784): `_agent` wrapped a `budget` in `try: ... except Exception: pass` and
+    slept again. The budget's `asyncio.timeout` raises `StepTimeout` (an Exception) into that handler,
+    so the 180 s budget never fired and the fetch hung for twenty-four minutes. The `except` must be
+    narrowed to `EasyVMError` (the "not connected yet" case), and nothing that represents cancellation
+    may be caught there.
+    """
+    tree = ast.parse((HERE / "tiny11/steps/build.py").read_text(encoding="utf-8"))
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "_agent":
+            for node in ast.walk(fn):
+                if isinstance(node, ast.ExceptHandler):
+                    names = []
+                    if node.type is None:
+                        names.append("<bare>")
+                    elif isinstance(node.type, ast.Name):
+                        names.append(node.type.id)
+                    elif isinstance(node.type, ast.Tuple):
+                        names.extend(e.id for e in node.type.elts if isinstance(e, ast.Name))
+                    bad = [n for n in names if n not in ("EasyVMError",)]
+                    assert not bad, "_agent catches %s - it can swallow the budget" % bad
+            return
+    raise AssertionError("build.py has no _agent helper")
 
 
 def test_the_medium_is_raw_and_the_disk_is_128_gib() -> None:
