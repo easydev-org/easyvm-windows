@@ -287,27 +287,39 @@ async def build(profile: str, vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # ITS OUTPUT IS REDIRECTED TO A FILE ANYWAY, because the guest has no console to draw on: the
     # script's own `Say` already writes `C:\tiny11\build.log`, and the redirect catches the PowerShell
     # banner and a fatal parser error that happens before the first `Say`.
+    # = PARSE IT FIRST, THEN LAUNCH IT WITH `-PassThru` AND NO REDIRECT =====================
+    #
+    # MEASURED (runs 47316715520 and 47319960025): `Start-Process -RedirectStandardOutput` makes the
+    # PARENT wait on the redirect handles, so the launch `/exec` never returned - a detached start that
+    # is not detached. `-WindowStyle Hidden` was a second way to ask for a window a SYSTEM service has
+    # no station for.
+    #
+    # SO: `-PassThru`, no redirect, no `-WindowStyle`. Start-Process returns once the child exists and
+    # the child inherits no pipe. Progress is `build.log`, which build.ps1 writes itself.
+    #
+    # A PARSE ERROR is caught HERE instead of by the redirect: `[ScriptBlock]::Create` over the whole
+    # file parses it without running it. It is passed with `-EncodedCommand` - a UTF-16LE base64 line
+    # with no quotes to survive cmd.exe, and short enough to stay under 8191 characters.
+    log_step("syntax-check the surgery")
+    enc = "WwB2AG8AaQBkAF0AWwBTAGMAcgBpAHAAdABCAGwAbwBjAGsAXQA6ADoAQwByAGUAYQB0AGUAKABbAEkATwAuAEYAaQBsAGUAXQA6ADoAUgBlAGEAZABBAGwAbABUAGUAeAB0ACgAJwBDADoAXAB0AGkAbgB5ADEAMQBcAGIAdQBpAGwAZAAuAHAAcwAxACcAKQApADsAIAAnAFAAQQBSAFMARQAtAE8ASwAnAA=="
+    check = 'powershell -NoProfile -EncodedCommand ' + enc
+    r = await _agent(vm, "/exec", timeout=120.0, body={"sh": check})
+    out = (r.output or "").strip()
+    if "PARSE-OK" not in out:
+        raise SystemExit("build.ps1 does not parse: %r" % out[:800])
+    log_step("the surgery parses", out[-40:])
+
     log_step("start the offline surgery (detached)")
-    # = `-WindowStyle Hidden` IS NOT USED: IT NEEDS A WINDOW STATION ======================
-    #
-    # MEASURED (run 47316715520): the launch returned 0 but build.ps1 never wrote its first line,
-    # while `tasklist` still saw a powershell. `-WindowStyle` makes Start-Process ask for a window,
-    # and easyvm-agent runs as a SYSTEM AtStartup task with NO interactive window station - so the
-    # child is created into a station that cannot host a window and dies before it runs a line, while
-    # a transient powershell (the looking-up one) lingers in tasklist. Without `-WindowStyle`, the
-    # child is a plain hidden-console process with redirected stdio, which does not need a station.
-    #
-    # THE REDIRECTS STAY: they capture the PowerShell banner and, crucially, a PARSE ERROR, which
-    # happens before build.ps1's own first `Say` and would otherwise leave build.log empty.
     launch = (
-        'powershell -NoProfile -Command "Start-Process -FilePath powershell.exe '
+        'powershell -NoProfile -Command "Start-Process -PassThru -FilePath powershell.exe '
         "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\\tiny11\\build.ps1' "
-        '-RedirectStandardOutput C:\\tiny11\\build.out -RedirectStandardError C:\\tiny11\\build.err"'
+        '| Select-Object -ExpandProperty Id"'
     )
     r = await _agent(vm, "/exec", timeout=120.0, body={"sh": launch})
     if r.status != 0:
         raise SystemExit("could not start build.ps1: %r" % (r.output or "")[:400])
-    await asyncio.sleep(8)
+    log_step("the surgery is running as pid", (r.output or "").strip()[-40:])
+    await asyncio.sleep(10)
 
     log_step("watch build.log until the surgery reports")
     # = A WATCH THAT PRINTS ON EVERY POLL, NOT ONLY ON A CHANGE ==========================
