@@ -315,8 +315,11 @@ def test_the_workflow_passes_BuildProfile_not_Profile() -> None:
     check, and pinned here so the workflow cannot regress to `-Profile`.
     """
     wf = (HERE / ".github/workflows/tiny11-build.yml").read_text(encoding="utf-8")
-    assert "-BuildProfile $env:TINY11_PROFILE" in wf, "the workflow does not pass -BuildProfile"
-    assert "-Profile $env:TINY11_PROFILE" not in wf, "the workflow still passes -Profile (ignored)"
+    # The args are an explicit array now: `'-BuildProfile', $env:TINY11_PROFILE`.
+    assert "'-BuildProfile', $env:TINY11_PROFILE" in wf or "-BuildProfile $env:TINY11_PROFILE" in wf, \
+        "the workflow does not pass -BuildProfile"
+    assert "'-Profile', $env:TINY11_PROFILE" not in wf and "-Profile $env:TINY11_PROFILE" not in wf, \
+        "the workflow passes -Profile (silently ignored)"
     ps = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
     assert '$BuildProfile -notin @("tiny11", "core")' in ps, "build.ps1 has no profile guard"
 

@@ -43,6 +43,10 @@ on:
         type: choice
         options: [tiny11, core]
         default: tiny11
+      nosx:
+        description: "core only: skip the manual WinSxS directory prune (it failed install; test this)"
+        type: boolean
+        default: false
       disks_repository:
         description: "the ghcr repository that holds the builder and receives the medium"
         default: "easydev-org/easyvm-windows"
@@ -178,6 +182,7 @@ jobs:
         shell: pwsh
         env:
           TINY11_PROFILE: ${{ inputs.profile }}
+          TINY11_NOSX: ${{ inputs.nosx }}
           TINY11_WANT: "Windows 11 Pro"
         run: |
           $ErrorActionPreference = 'Stop'
@@ -206,8 +211,16 @@ jobs:
           $drive = ($img | Get-Volume | Select-Object -First 1).DriveLetter
           if (-not $drive) { throw "could not mount the vendor ISO" }
           Write-Host "=== vendor medium mounted at ${drive}:"
-          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tiny11\steps\build.ps1" `
-              -BuildProfile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11') -Want $env:TINY11_WANT -Native
+          # ASSEMBLE THE ARG LIST explicitly: an inline `$( if ... )` spliced into a `-File` argument
+          # list is fragile across PowerShell versions, so the optional switch is a real array element.
+          $bargs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',
+                     (Join-Path $env:GITHUB_WORKSPACE 'tiny11\steps\build.ps1'),
+                     '-BuildProfile', $env:TINY11_PROFILE,
+                     '-IsoDrive', "${drive}:",
+                     '-Scratch', (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11'),
+                     '-Want', $env:TINY11_WANT, '-Native')
+          if ($env:TINY11_NOSX -eq 'true') { $bargs += '-NoWinSxS' }
+          & powershell @bargs
           $rc = $LASTEXITCODE
           Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
           if ($rc -ne 0) { throw "build.ps1 exited $rc" }

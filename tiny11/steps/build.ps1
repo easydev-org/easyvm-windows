@@ -57,7 +57,18 @@ param(
     # no daemon share to upload to, so the finished WIM is copied to `C:\tiny11\output.wim` and the
     # runner's `upload-artifact` step takes it. Without -Native the script uses the qemu/share path
     # (the old builder-VM design), kept because the flag is the only difference.
-    [switch]$Native
+    [switch]$Native,
+    # = -NoWinSxS: SKIP THE MANUAL WinSxS DIRECTORY PRUNE ================================
+    #
+    # MEASURED (core install run 47525106769): the full core medium - which manually deletes every
+    # WinSxS directory except a version-specific keep-list - applies the image and then `Windows 11
+    # installation has failed` with no code, i.e. Setup's post-apply phase found a component it needs
+    # gone. The keep-list is tiny11builder's, written for a different build; on 26200 it is too small.
+    # `/ResetBase` still prunes the component store substantially and is the documented core step; the
+    # manual directory delete is the fragile, build-specific part. This switch lets the prune be
+    # skipped (proven by an install) while the rest of core - WinRE, system packages, WU/Defender,
+    # /ResetBase - stays.
+    [switch]$NoWinSxS
 )
 
 # = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
@@ -473,7 +484,7 @@ if (Test-Path -LiteralPath $recovery) {
 #   * `sfc /scannow` cannot repair from the store.
 #
 # THAT IS tiny11core'S DOCUMENTED TRADE, and it is why this is a separate profile and a separate tag.
-if ($BuildProfile -eq "core") {
+if ($BuildProfile -eq "core" -and -not $NoWinSxS) {
 Say "=== pruning WinSxS (this is the slow part of core)"
 Take (Join-Path $Mount "Windows\WinSxS")
 $src = Join-Path $Mount "Windows\WinSxS"
