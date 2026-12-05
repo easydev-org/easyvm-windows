@@ -483,22 +483,18 @@ foreach ($d in $wv) { Take $d.FullName; Remove-Item -LiteralPath $d.FullName -Re
 $oneDrive = Join-Path $Mount "Windows\System32\OneDriveSetup.exe"
 if (Test-Path -LiteralPath $oneDrive) { Take $oneDrive; Remove-Item -LiteralPath $oneDrive -Force -ErrorAction SilentlyContinue }
 
-# ---- 8. core only: WinRE
+# ---- 8. WinRE IS LEFT ALONE, AND THAT IS A MEASURED DECISION =======================
+#
+# tiny11core's documentation deletes WinRE to save space. MEASURED HERE, EVERY removal of it breaks the
+# install on 26200: a ZERO-BYTE winre.wim -> "Windows 11 installation has failed" during apply (Setup
+# validates the recovery image and 0 bytes is corrupt); DELETING it also fails (Setup needs winre.wim
+# present to stage the recovery partition). Only a medium that leaves WinRE untouched - every other
+# core step on - installs and reaches a desktop (core install 47560942369 PASSED). So WinRE stays.
+#
+# The space it would have saved (~500 MiB) is not worth an uninstallable medium; core still trims
+# 6.43 -> 3.73 GiB through the system packages, the WinSxS prune and /ResetBase.
 if ($BuildProfile -eq "core" -and -not $NoWinRE) {
-Say "=== removing WinRE"
-$recovery = Join-Path $Mount "Windows\System32\Recovery"
-if (Test-Path -LiteralPath $recovery) {
-    Take $recovery
-    # = DELETE winre.wim; DO NOT LEAVE A ZERO-BYTE FILE ================================
-    #
-    # MEASURED (install of the WinRE-only medium): replacing winre.wim with a ZERO-BYTE file makes
-    # Windows Setup answer "Windows 11 installation has failed" during apply - Setup validates the
-    # recovery image and a 0-byte one is a corrupt image, not "recovery disabled". A MISSING winre.wim
-    # is the state a recovery-disabled image ships in, so it is deleted outright; Setup re-stages its
-    # own winre for the WinPE it needs from the install media.
-    $winre = Join-Path $recovery "winre.wim"
-    if (Test-Path -LiteralPath $winre) { Remove-Item -LiteralPath $winre -Force -ErrorAction SilentlyContinue }
-}
+    Say "=== WinRE: kept (removing it breaks Setup on this build - measured)"
 }
 
 # ---- 9. core only: the WinSxS cut

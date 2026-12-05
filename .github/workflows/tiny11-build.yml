@@ -43,26 +43,6 @@ on:
         type: choice
         options: [tiny11, core]
         default: tiny11
-      nosx:
-        description: "core only: skip the manual WinSxS directory prune (it failed install; test this)"
-        type: boolean
-        default: false
-      norb:
-        description: "core only: drop /ResetBase (isolate whether that step breaks the install)"
-        type: boolean
-        default: false
-      nosyspkg:
-        description: "core only: skip the 37 optional system-package removals (isolate install break)"
-        type: boolean
-        default: false
-      nowinre:
-        description: "core only: leave WinRE alone (isolate the empty-winre.wim suspect)"
-        type: boolean
-        default: false
-      noedgewv:
-        description: "core only: skip the manual edge-webview WinSxS delete"
-        type: boolean
-        default: false
       disks_repository:
         description: "the ghcr repository that holds the builder and receives the medium"
         default: "easydev-org/easyvm-windows"
@@ -198,11 +178,6 @@ jobs:
         shell: pwsh
         env:
           TINY11_PROFILE: ${{ inputs.profile }}
-          TINY11_NOSX: ${{ inputs.nosx }}
-          TINY11_NORB: ${{ inputs.norb }}
-          TINY11_NOSYSPKG: ${{ inputs.nosyspkg }}
-          TINY11_NOWINRE: ${{ inputs.nowinre }}
-          TINY11_NOEDGEWV: ${{ inputs.noedgewv }}
           TINY11_WANT: "Windows 11 Pro"
         run: |
           $ErrorActionPreference = 'Stop'
@@ -239,11 +214,6 @@ jobs:
                      '-IsoDrive', "${drive}:",
                      '-Scratch', (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11'),
                      '-Want', $env:TINY11_WANT, '-Native')
-          if ($env:TINY11_NOSX -eq 'true') { $bargs += '-NoWinSxS' }
-          if ($env:TINY11_NORB -eq 'true') { $bargs += '-NoResetBase' }
-          if ($env:TINY11_NOSYSPKG -eq 'true') { $bargs += '-NoSysPkg' }
-          if ($env:TINY11_NOWINRE -eq 'true') { $bargs += '-NoWinRE' }
-          if ($env:TINY11_NOEDGEWV -eq 'true') { $bargs += '-NoEdgeWV' }
           & powershell @bargs
           $rc = $LASTEXITCODE
           Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
