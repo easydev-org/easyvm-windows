@@ -707,10 +707,33 @@ $curl = Join-Path $env:SystemRoot "System32\curl.exe"
 # AND THERE IS A HARD `--max-time`, so a stalled upload is a FAILURE WITH ITS BYTES rather than a wait
 # that burns the whole budget. 1800 s is ~2.4 MB/s for 4.3 GiB - generous for a local bridge, and short
 # enough to fail. The size is checked afterwards; a truncated file is refused by the host.
-$up = & $curl "-fsS" "-H" "Expect:" "--retry" "3" "--max-time" "1800" "-T" $wim ($ShareUrl + "tiny11-install.wim") 2>&1
-if ($LASTEXITCODE -ne 0) { Fail ("uploading install.wim failed (" + $LASTEXITCODE + "): " + (($up | Out-String).Trim())) }
-$up2 = & $curl "-fsS" "-H" "Expect:" "--retry" "3" "--max-time" "120" "-T" (Join-Path $Scratch "build.json") ($ShareUrl + "tiny11-build.json") 2>&1
-if ($LASTEXITCODE -ne 0) { Fail ("uploading build.json failed (" + $LASTEXITCODE + "): " + (($up2 | Out-String).Trim())) }
+# = THE CURL UPLOAD RUNS UNDER `cmd /c` WITH A FILE FOR ITS OUTPUT =====================
+#
+# MEASURED (run 47459187785): the export SUCCEEDED (5.19 GiB written) and then the upload STILL hung -
+# and `--max-time 1800` did NOT fire, so curl was not even reaching its transfer loop. The cause is
+# `& $curl ... 2>&1`: PowerShell captures the whole transfer's stdout/stderr through a PIPE, and on a
+# multi-gigabyte body that pipe is what blocks, not curl. It is the same pipe class as the `start /b`
+# and `-RedirectStandardOutput` failures, once more.
+#
+# SO THE OUTPUT GOES TO A FILE, not a PowerShell stream: `cmd /c '"..." > log 2>&1'` lets curl write to
+# the disk and exit normally. `-s` silences the progress meter (which is the stderr that filled the
+# pipe). The exit code is read from `$LASTEXITCODE`, and the log is printed only on failure.
+$upLog = Join-Path $Scratch "upload.log"
+$shareWim = $ShareUrl + "tiny11-install.wim"
+$cmdLine = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 1800 -T "' + $wim + '" "' + $shareWim + '"'
+& cmd.exe /c ($cmdLine + ' > "' + $upLog + '" 2>&1')
+$rc = $LASTEXITCODE
+if ($rc -ne 0) {
+    $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
+    Fail ("uploading install.wim failed (curl exit $rc): " + $tail)
+}
+$shareJson = $ShareUrl + "tiny11-build.json"
+$cmdLine2 = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 120 -T "' + (Join-Path $Scratch "build.json") + '" "' + $shareJson + '"'
+& cmd.exe /c ($cmdLine2 + ' > "' + $upLog + '" 2>&1')
+if ($LASTEXITCODE -ne 0) {
+    $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
+    Fail ("uploading build.json failed (curl exit $LASTEXITCODE): " + $tail)
+}
 
 Say ("TINY11-OK {0}" -f $wimSize)
 }

@@ -96,11 +96,18 @@ def test_the_upload_disables_expect_and_is_bounded() -> None:
     wait, and a `--max-time` makes any future stall a bounded failure with the byte count.
     """
     text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
-    upload = [l for l in text.splitlines() if '"-T" $wim' in l]
-    assert upload, "no `curl -T $wim` upload found"
+    # THE UPLOAD IS A `cmd /c` CURL LINE with the WIM as `-T`, run with its output to a FILE (not a
+    # PowerShell pipe, which was the actual hang), an empty Expect, and a --max-time.
+    # THE WIM IS `$wim` (a variable), so the literal `install.wim` is the share NAME on the next line;
+    # the upload is the `$cmdLine` construction. Check that line.
+    upload = [l for l in text.splitlines() if "$cmdLine = " in l and "-T" in l]
+    assert upload, "no curl -T upload command line found"
     line = upload[0]
-    assert '"-H" "Expect:"' in line, "the WIM upload does not disable Expect: 100-continue"
-    assert '"--max-time"' in line, "the WIM upload has no --max-time deadline"
+    assert "-H \"Expect:\"" in line, "the WIM upload does not disable Expect: 100-continue"
+    assert "--max-time" in line, "the WIM upload has no --max-time deadline"
+    # AND IT MUST NOT BE CAPTURED THROUGH A POWERSHELL PIPE (`& $curl ... 2>&1` was the hang); the
+    # output goes to upload.log via cmd.exe redirection instead.
+    assert "upload.log" in text and '> "' in text, "the upload output is captured through a pipe, not a file"
 
 
 def test_the_export_is_lzx_and_has_a_stall_guard() -> None:
