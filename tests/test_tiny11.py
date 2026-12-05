@@ -87,6 +87,22 @@ def test_resetbase_is_core_only() -> None:
         "the cleanup arg array is not the no-ResetBase base"
 
 
+def test_the_upload_disables_expect_and_is_bounded() -> None:
+    """THE MULTI-GIBABYTE UPLOAD MUST SEND `Expect:` EMPTY AND HAVE A DEADLINE.
+
+    MEASURED (run 47437447022): the export SUCCEEDED (4.28 GiB written) and then `curl -T` of the WIM
+    HUNG for 94 minutes until the 9000 s surgery budget expired - curl's `Expect: 100-continue`
+    handshake deadlocking on a large PUT to the share handler. An empty `Expect:` header disables the
+    wait, and a `--max-time` makes any future stall a bounded failure with the byte count.
+    """
+    text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    upload = [l for l in text.splitlines() if '"-T" $wim' in l]
+    assert upload, "no `curl -T $wim` upload found"
+    line = upload[0]
+    assert '"-H" "Expect:"' in line, "the WIM upload does not disable Expect: 100-continue"
+    assert '"--max-time"' in line, "the WIM upload has no --max-time deadline"
+
+
 def test_the_export_is_lzx_and_has_a_stall_guard() -> None:
     """THE EXPORT MUST BE `Compress:max`, AND IT MUST FAIL IF IT STOPS WRITING.
 

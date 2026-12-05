@@ -39,7 +39,7 @@
         TINY11-OK <bytes>      the ISO is built, verified and uploaded to the host share
         TINY11-FAIL <reason>   and the reason, so a failure is one grep away
 
-    The ISO is UPLOADED with `curl.exe -T`, which streams; it is not read into memory.
+    The serviced WIM is UPLOADED with `curl.exe -T -H "Expect:"`, which streams; it is not read into memory.
 
 .NOTES
     Runs as SYSTEM (that is what easyvm-agent is). Needs no account, no desktop and no keystrokes.
@@ -696,9 +696,20 @@ $facts | ConvertTo-Json | Set-Content -Path (Join-Path $Scratch "build.json") -E
 
 Say "=== uploading the serviced install.wim to the host share"
 $curl = Join-Path $env:SystemRoot "System32\curl.exe"
-$up = & $curl "-fsS" "--retry" "3" "-T" $wim ($ShareUrl + "tiny11-install.wim") 2>&1
+# = `-H "Expect:"` IS NOT OPTIONAL FOR A MULTI-GIBABYTE PUT ==========================
+#
+# MEASURED (run 47437447022): the export SUCCEEDED - `export: 4.28 GiB written` - and then this upload
+# HUNG for 94 minutes until the 9000 s surgery budget expired. That is curl's `Expect: 100-continue`
+# handshake deadlocking on a large `-T` PUT: curl sends the header, waits for the server's
+# `100 Continue`, and the daemon's share handler - which does not answer it - leaves curl waiting
+# forever. Sending an empty `Expect:` disables that wait and the body streams immediately.
+#
+# AND THERE IS A HARD `--max-time`, so a stalled upload is a FAILURE WITH ITS BYTES rather than a wait
+# that burns the whole budget. 1800 s is ~2.4 MB/s for 4.3 GiB - generous for a local bridge, and short
+# enough to fail. The size is checked afterwards; a truncated file is refused by the host.
+$up = & $curl "-fsS" "-H" "Expect:" "--retry" "3" "--max-time" "1800" "-T" $wim ($ShareUrl + "tiny11-install.wim") 2>&1
 if ($LASTEXITCODE -ne 0) { Fail ("uploading install.wim failed (" + $LASTEXITCODE + "): " + (($up | Out-String).Trim())) }
-$up2 = & $curl "-fsS" "--retry" "3" "-T" (Join-Path $Scratch "build.json") ($ShareUrl + "tiny11-build.json") 2>&1
+$up2 = & $curl "-fsS" "-H" "Expect:" "--retry" "3" "--max-time" "120" "-T" (Join-Path $Scratch "build.json") ($ShareUrl + "tiny11-build.json") 2>&1
 if ($LASTEXITCODE -ne 0) { Fail ("uploading build.json failed (" + $LASTEXITCODE + "): " + (($up2 | Out-String).Trim())) }
 
 Say ("TINY11-OK {0}" -f $wimSize)
