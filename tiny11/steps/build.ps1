@@ -82,7 +82,20 @@ param(
     # so the break is in the remaining deltas - most likely the system-package removals, where removing
     # a package whose component Setup's post-apply phase depends on gives "installation has failed" with
     # no code. This isolates section 6.
-    [switch]$NoSysPkg
+    [switch]$NoSysPkg,
+    # = -NoWinRE: LEAVE WinRE ALONE ======================================================
+    #
+    # MEASURED: core still fails with no syspkg, no prune and no /ResetBase (install 47539437360), so
+    # the break is in what core still does over tiny11: the WinRE handling (it replaces winre.wim with a
+    # ZERO-BYTE file), the WU/Defender registry (harmless), or the Edge WebView WinSxS directory delete.
+    # A 0-byte winre.wim is a prime suspect: Setup validates the recovery image during apply. This skips
+    # section 8 entirely.
+    [switch]$NoWinRE,
+    # = -NoEdgeWV: SKIP THE manual edge-webview WinSxS DIRECTORY DELETE ==================
+    #
+    # This is the OTHER manual component-directory delete core does (section 7). It is the same class of
+    # operation as the WinSxS prune and a second suspect for the apply-phase failure.
+    [switch]$NoEdgeWV
 )
 
 # = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
@@ -462,7 +475,7 @@ if (Test-Path -LiteralPath $p) { Take $p; Remove-Item -LiteralPath $p -Recurse -
 $edgeWebview = Join-Path $Mount "Windows\System32\Microsoft-Edge-Webview"
 if (Test-Path -LiteralPath $edgeWebview) { Take $edgeWebview; Remove-Item -LiteralPath $edgeWebview -Recurse -Force -ErrorAction SilentlyContinue }
 
-if ($BuildProfile -eq "core") {
+if ($BuildProfile -eq "core" -and -not $NoEdgeWV) {
 $wv = Get-ChildItem -Path (Join-Path $Mount "Windows\WinSxS") -Filter "amd64_microsoft-edge-webview_31bf3856ad364e35*" -Directory -ErrorAction SilentlyContinue
 foreach ($d in $wv) { Take $d.FullName; Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -471,7 +484,7 @@ $oneDrive = Join-Path $Mount "Windows\System32\OneDriveSetup.exe"
 if (Test-Path -LiteralPath $oneDrive) { Take $oneDrive; Remove-Item -LiteralPath $oneDrive -Force -ErrorAction SilentlyContinue }
 
 # ---- 8. core only: WinRE
-if ($BuildProfile -eq "core") {
+if ($BuildProfile -eq "core" -and -not $NoWinRE) {
 Say "=== removing WinRE"
 $recovery = Join-Path $Mount "Windows\System32\Recovery"
 if (Test-Path -LiteralPath $recovery) {
