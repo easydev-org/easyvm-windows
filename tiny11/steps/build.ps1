@@ -235,13 +235,53 @@ if ($index -eq 0) { Fail ("no image named '" + $Want + "' on this medium") }
 Say ("=== servicing index {0} ('{1}')" -f $index, $Want)
 
 # ---- 4. mount
+#
+# = THE MOUNT IS THE ONE STEP THAT HAS WEDGED, AND IT GETS ITS OWN WATCHDOG ============
+#
+# MEASURED (run 47475627061): `Dism /Mount-Image` sat at "mounting install.wim" for the WHOLE 9000 s
+# surgery budget and never returned - while the SAME disk and the SAME WIM mounted in ~7 minutes on
+# another run (47437447022). A wedged DISM mount is a random kernel-level stall, and because the whole
+# surgery was inside one budget, this single step ate it all.
+#
+# SO THE MOUNT IS A `Start-Job` WITH A HEARTBEAT AND A HARD TIMEOUT. The heartbeat is the file count
+# under the mount directory (a healthy mount writes thousands of files; a wedged one writes none). No
+# growth for 6 minutes, or 20 minutes total, is a FAILURE that names the mount - so a wedge costs
+# minutes, not the run, and the retry (a fresh medium copy) has a clean state.
 & attrib.exe -R $wim 2>&1 | Out-Null
-Say "=== mounting install.wim (this takes a few minutes)"
-$mountOut = & dism.exe /English /Mount-Image /ImageFile:$wim /Index:$index /MountDir:$Mount 2>&1
-if ($LASTEXITCODE -ne 0) { Fail ("mount failed: " + (($mountOut | Select-Object -Last 6) -join " | ")) }
+Say "=== mounting install.wim (this takes a few minutes; watched for a stall)"
+$mountJob = Start-Job -ScriptBlock {
+    param($w, $i, $d)
+    & dism.exe /English /Mount-Image /ImageFile:$w /Index:$i /MountDir:$d 2>&1
+    $LASTEXITCODE
+} -ArgumentList $wim, $index, $Mount
+$lastFiles = -1; $stall = 0; $t0 = Get-Date
+while ($true) {
+    Start-Sleep -Seconds 30
+    $done = $mountJob.State -ne "Running"
+    $files = 0
+    try { $files = @(Get-ChildItem -LiteralPath $Mount -Recurse -File -ErrorAction SilentlyContinue |
+                     Select-Object -First 200000).Count } catch { $files = 0 }
+    $elapsed = [int]((Get-Date) - $t0).TotalMinutes
+    Say ("  mount: {0} files, {1} min, job {2}" -f $files, $elapsed, $mountJob.State)
+    if ($done) { break }
+    if ($files -eq $lastFiles) { $stall++ } else { $stall = 0 }
+    $lastFiles = $files
+    if ($stall -ge 12 -or $elapsed -ge 20) {
+        Stop-Job $mountJob -ErrorAction SilentlyContinue
+        Remove-Job $mountJob -Force -ErrorAction SilentlyContinue
+        & dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null
+        Fail ("the mount stalled ({0} files, {1} min) - DISM wedged; a fresh attempt has a clean state" -f $files, $elapsed)
+    }
+}
+$mrc = Receive-Job $mountJob
+Remove-Job $mountJob -Force -ErrorAction SilentlyContinue
+if ("$mrc" -ne "0" -and $mrc -ne 0) {
+    Say ("  mount output: " + (("$mrc" -split "[`r`n]" | Select-Object -Last 6) -join " | "))
+    Fail ("mount failed (exit " + "$mrc" + ")")
+}
 if (-not (Test-Path (Join-Path $Mount "Windows\System32\config\SOFTWARE"))) {
-& dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null
-Fail "the mount directory does not hold a Windows image after a successful mount"
+    & dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null
+    Fail "the mount directory does not hold a Windows image after a successful mount"
 }
 Say "=== mounted"
 

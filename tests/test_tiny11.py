@@ -52,6 +52,23 @@ def test_the_profiles_exist_and_are_single_image() -> None:
         assert p.get("want"), "%s names no image" % name
 
 
+def test_the_mount_has_its_own_watchdog() -> None:
+    """`Dism /Mount-Image` MUST BE A Start-Job WITH A STALL GUARD.
+
+    MEASURED (run 47475627061): the mount sat at "mounting install.wim" for the WHOLE 9000 s surgery
+    budget and never returned, while the SAME disk and WIM mounted in ~7 minutes on run 47437447022.
+    A wedged DISM mount is a random kernel-level stall; with the whole surgery in one budget it ate
+    the run. The mount is now a Start-Job watched by its file count (a healthy mount writes thousands;
+    a wedged one writes none) with a stall/timeout that FAILS in minutes.
+    """
+    text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    assert "Start-Job" in text and "/Mount-Image" in text, "no mount job"
+    # the mount job and its guard
+    assert "$mountJob = Start-Job" in text, "the mount is not a Start-Job"
+    assert "the mount stalled" in text, "the mount has no stall failure"
+    assert "Stop-Job $mountJob" in text, "the mount guard does not stop a wedged job"
+
+
 def test_the_build_exports_the_serviced_index_not_index_one() -> None:
     """THE WIM THAT GOES OUT IS THE IMAGE THAT WAS SERVICED.
 
