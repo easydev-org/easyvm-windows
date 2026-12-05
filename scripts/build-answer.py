@@ -120,8 +120,19 @@ PROFILES = {
     #
     # A SERVICED MEDIUM IS STILL A WINDOWS 11 MEDIUM, so the TPM/Secure Boot bypasses stay: the
     # surgery does not touch the checks, and OVMF_CODE_4M.fd has no Microsoft keys.
+    # = THE GENERIC PRO KEY IS SENT, BECAUSE A PRO IMAGE DEMANDS ONE =====================
+    #
+    # MEASURED (tiny11 install run 47508624822): with `key: ""` the tiny11 install reached the
+    # interactive "Product key" page and sat there. The keyless shape was copied from the IoT LTSC
+    # EVALUATION disc, which is keyless on purpose - but a CONSUMER Pro image is not: Windows 11 Setup
+    # asks for a key unless the answer supplies one, and an absent `<ProductKey>` is not "skip", it is
+    # "ask". The generic Pro key `VK7JG-...` is Microsoft's published install key: it SELECTS Pro and
+    # activates nothing, and on a serviced Pro image it cannot mismatch an edition (the image IS Pro).
+    #
+    # `single_image` STAYS: the serviced WIM holds one image, so there is no `<InstallFrom>` to get
+    # wrong - only the key page needed an answer.
     "win11-tiny": {
-        "key": "",
+        "key": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
         "want": "Windows 11 Pro",
         "arch": "amd64",
         "labconfig": True,
@@ -133,7 +144,7 @@ PROFILES = {
     # is identical. It is a separate row because the TAG is separate and a reader of a workflow should
     # see which build an artifact came from without opening it.
     "win11-core": {
-        "key": "",
+        "key": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
         "want": "Windows 11 Pro",
         "arch": "amd64",
         "labconfig": True,

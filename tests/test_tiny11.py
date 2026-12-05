@@ -48,7 +48,10 @@ def test_the_profiles_exist_and_are_single_image() -> None:
         assert name in ba.PROFILES, "build-answer.py has no %r profile" % name
         p = ba.PROFILES[name]
         assert p.get("single_image") is True, "%s is not single_image" % name
-        assert p.get("key") == "", "%s sends a product key to a single-image medium" % name
+        # A CONSUMER Pro image DEMANDS a key (MEASURED: run 47508624822 stopped on the key page with
+        # none), so the generic Pro install key is sent. It selects Pro and activates nothing.
+        assert p.get("key") == "VK7JG-NPHTM-C97JM-9MPGT-3V66T", \
+            "%s must send the generic Pro key, or Setup stops on the key page" % name
         assert p.get("want"), "%s names no image" % name
 
 
