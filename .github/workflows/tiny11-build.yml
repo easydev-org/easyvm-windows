@@ -69,7 +69,50 @@ permissions:
   checks: write
 
 jobs:
+  fetch:
+    # = THE VENDOR MEDIUM IS FETCHED ON LINUX, WHERE THE PULL IS PROVEN =====================
+    #
+    # MEASURED (run 47499544912): `.github/pull-artifact.sh` downloads fine at first on Git Bash but
+    # the step exits 1 partway - it is a POSIX script tuned for GNU tools (`stat -c`, `sed`), and Git
+    # for Windows' shell is not the environment it was written for. Rather than fork the puller, the
+    # ISO is pulled on ubuntu-latest (the path every other medium uses) and handed to the Windows job
+    # as an artifact. Windows then does ONLY the DISM surgery, which is what needs Windows.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: pull the VENDOR medium and hand it over as an artifact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cd "$GITHUB_WORKSPACE/work"
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" \
+            "${{ inputs.source_tag }}" medium.bin
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf medium.bin 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2)
+          n=$(printf '%s\n' "$added" | grep -c . || true)
+          if [ "$n" = "0" ]; then mv medium.bin windows.iso; else mv "$added" windows.iso; rm -f medium.bin; fi
+          rm -f "$before"
+          ls -l windows.iso
+      - name: upload the vendor ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor-iso
+          path: "${{ github.workspace }}/work/windows.iso"
+          retention-days: 3
+
   medium:
+    needs: fetch
+    if: always() && needs.fetch.result == 'success'
     # = THE OFFLINE SURGERY RUNS NATIVELY ON A GITHUB-HOSTED WINDOWS RUNNER =================
     #
     # MEASURED (probe run 47499223961): `New-WindowsImage`, `Mount-WindowsImage`, `reg load` on the
@@ -92,27 +135,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: pull the VENDOR medium from ghcr (resumable, via Git Bash)
+      - name: download the vendor ISO (fetched on Linux)
+        uses: actions/download-artifact@v4
+        with:
+          name: vendor-iso
+          path: "${{ github.workspace }}/work"
+
+      - name: confirm the vendor ISO is there
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          mkdir -p "$GITHUB_WORKSPACE/work"
-          cd "$GITHUB_WORKSPACE/work"
-          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
-            ghcr.io "${{ inputs.disks_repository }}" \
-            "${{ inputs.source_tag }}" medium.bin
-          # THE TAG MAY BE THE ISO OR A TAR AROUND IT. `tar -xf` on a bare ISO extracts nothing and
-          # exits 0, so the entry COUNT is the test, not the exit status.
-          before=$(mktemp); ls -1 . > "$before"
-          tar -xf medium.bin 2>/dev/null || true
-          added=$(ls -1 | grep -vxF -f "$before" | head -2)
-          n=$(printf '%s\n' "$added" | grep -c . || true)
-          if [ "$n" = "0" ]; then mv medium.bin windows.iso; else mv "$added" windows.iso; rm -f medium.bin; fi
-          rm -f "$before"
-          ls -l windows.iso
-          echo "=== volume id: $(dd if=windows.iso bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
+          ls -l "$GITHUB_WORKSPACE/work/windows.iso"
+          echo "=== volume id: $(dd if="$GITHUB_WORKSPACE/work/windows.iso" bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
 
       - name: run the offline surgery on install.wim (native DISM)
         shell: pwsh
