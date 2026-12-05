@@ -65,7 +65,13 @@ jobs:
           "  took {0:N0}s" -f ((Get-Date)-$t).TotalSeconds
 
           Write-Host "=== Export-Image /Compress:max (the LZX export tiny11 uses)"; $t=Get-Date
-          & dism.exe /English /Export-Image /SourceImageFile:$wim /SourceIndex:1 /DestinationImageFile:(Join-Path $root 'out.wim') /Compress:max 2>&1 | Select-Object -Last 3
-          "  took {0:N0}s, exit {1}, {2:N1} MiB" -f ((Get-Date)-$t).TotalSeconds, $LASTEXITCODE, ((Get-Item (Join-Path $root 'out.wim')).Length/1MB)
-          if (-not (Test-Path (Join-Path $root 'out.wim'))) { throw 'export produced no file' }
+          # THE DESTINATION IS A VARIABLE, NOT `:(Join-Path ...)` - MEASURED on run 47499044981: an
+          # inline `(Join-Path ...)` after `Dism /DestinationImageFile:` is taken as the LITERAL text
+          # `C:\probe\(Join-Path ...`, so no file is written. The mount/edit/save mechanics all ran
+          # fine; this was only the export argument.
+          $out = Join-Path $root 'out.wim'
+          & dism.exe /English /Export-Image /SourceImageFile:$wim /SourceIndex:1 /DestinationImageFile:$out /Compress:max 2>&1 | Select-Object -Last 3
+          "  took {0:N0}s, exit {1}" -f ((Get-Date)-$t).TotalSeconds, $LASTEXITCODE
+          if (-not (Test-Path $out)) { throw 'export produced no file' }
+          "  out.wim {0:N1} MiB" -f ((Get-Item $out).Length/1MB)
           Write-Host "=== PROBE-OK: offline WIM servicing works natively on windows-latest"
