@@ -100,8 +100,8 @@ def test_resetbase_is_core_only() -> None:
     """
     text = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
     # The literal /ResetBase may appear in comments; the ADD to the arg array must be guarded.
-    assert 'if ($BuildProfile -eq "core") { $cleanupArgs += "/ResetBase" }' in text, \
-        "/ResetBase is not gated on the core profile"
+    assert '$BuildProfile -eq "core" -and -not $NoResetBase' in text and '$cleanupArgs += "/ResetBase"' in text, \
+        "/ResetBase is not gated on the core profile (and -NoResetBase)"
     # And the base array must NOT carry it unconditionally.
     assert '@("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup")' in text, \
         "the cleanup arg array is not the no-ResetBase base"

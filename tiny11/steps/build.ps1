@@ -68,7 +68,14 @@ param(
     # manual directory delete is the fragile, build-specific part. This switch lets the prune be
     # skipped (proven by an install) while the rest of core - WinRE, system packages, WU/Defender,
     # /ResetBase - stays.
-    [switch]$NoWinSxS
+    [switch]$NoWinSxS,
+    # = -NoResetBase: DROP `/ResetBase` (THE IRREVERSIBLE, SUSPECTED-INSTALL-BREAKING STEP) ====
+    #
+    # MEASURED (installs 47525106769 full-prune, 47530508676 nosx): BOTH fail with "Windows 11
+    # installation has failed" even after the manual WinSxS prune was skipped, so the prune is NOT the
+    # cause. tiny11 PASSES with `StartComponentCleanup` and NO `/ResetBase`; core adds `/ResetBase`.
+    # This switch isolates that one difference: core minus /ResetBase.
+    [switch]$NoResetBase
 )
 
 # = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
@@ -676,7 +683,7 @@ Say "=== StartComponentCleanup"
 # what is gone cannot be serviced back. It is applied to a COPY of the medium's WIM either way, so the
 # vendor ISO on the CD is never touched.
 $cleanupArgs = @("/English", "/Image:$Mount", "/Cleanup-Image", "/StartComponentCleanup")
-if ($BuildProfile -eq "core") { $cleanupArgs += "/ResetBase" }
+if ($BuildProfile -eq "core" -and -not $NoResetBase) { $cleanupArgs += "/ResetBase" }
 Say ("  cleanup: " + ($cleanupArgs -join " "))
 $cl = & dism.exe @cleanupArgs 2>&1
 Say ("  cleanup exited with " + $LASTEXITCODE)
