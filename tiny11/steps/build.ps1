@@ -75,7 +75,14 @@ param(
     # installation has failed" even after the manual WinSxS prune was skipped, so the prune is NOT the
     # cause. tiny11 PASSES with `StartComponentCleanup` and NO `/ResetBase`; core adds `/ResetBase`.
     # This switch isolates that one difference: core minus /ResetBase.
-    [switch]$NoResetBase
+    [switch]$NoResetBase,
+    # = -NoSysPkg: SKIP THE 37 OPTIONAL SYSTEM-PACKAGE REMOVALS =========================
+    #
+    # MEASURED: core still fails with neither the WinSxS prune nor /ResetBase (install 47535466718),
+    # so the break is in the remaining deltas - most likely the system-package removals, where removing
+    # a package whose component Setup's post-apply phase depends on gives "installation has failed" with
+    # no code. This isolates section 6.
+    [switch]$NoSysPkg
 )
 
 # = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
@@ -409,7 +416,7 @@ foreach ($t in $targets) { RemoveAppx $t }
 Say ("=== appx: {0} removed, {1} skipped" -f $script:Removed, $script:Missed)
 
 # ---- 6. core only: optional system packages
-if ($BuildProfile -eq "core") {
+if ($BuildProfile -eq "core" -and -not $NoSysPkg) {
 Say "=== removing optional system packages (core)"
 $intl = & dism.exe /English /Get-Intl /Image:$Mount 2>&1
 $languageCode = "en-us"

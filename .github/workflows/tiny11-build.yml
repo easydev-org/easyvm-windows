@@ -51,6 +51,10 @@ on:
         description: "core only: drop /ResetBase (isolate whether that step breaks the install)"
         type: boolean
         default: false
+      nosyspkg:
+        description: "core only: skip the 37 optional system-package removals (isolate install break)"
+        type: boolean
+        default: false
       disks_repository:
         description: "the ghcr repository that holds the builder and receives the medium"
         default: "easydev-org/easyvm-windows"
@@ -188,6 +192,7 @@ jobs:
           TINY11_PROFILE: ${{ inputs.profile }}
           TINY11_NOSX: ${{ inputs.nosx }}
           TINY11_NORB: ${{ inputs.norb }}
+          TINY11_NOSYSPKG: ${{ inputs.nosyspkg }}
           TINY11_WANT: "Windows 11 Pro"
         run: |
           $ErrorActionPreference = 'Stop'
@@ -226,6 +231,7 @@ jobs:
                      '-Want', $env:TINY11_WANT, '-Native')
           if ($env:TINY11_NOSX -eq 'true') { $bargs += '-NoWinSxS' }
           if ($env:TINY11_NORB -eq 'true') { $bargs += '-NoResetBase' }
+          if ($env:TINY11_NOSYSPKG -eq 'true') { $bargs += '-NoSysPkg' }
           & powershell @bargs
           $rc = $LASTEXITCODE
           Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
