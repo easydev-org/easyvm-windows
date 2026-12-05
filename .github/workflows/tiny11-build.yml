@@ -58,6 +58,19 @@ on:
       source_tag:
         description: "the VENDOR medium to service"
         default: "iso-windows-11"
+      name:
+        description: >-
+          DEBUG CONSOLE NAME. When `debug` is true, this claims a live control console on the relay
+          (type a fresh name each dispatch; a taken name fails the job). REQUIRED by the control action
+          on any dispatch, so it must be present even when debug is false - it is simply unused then.
+        default: "tiny11"
+      debug:
+        description: >-
+          Open a live two-way console into the medium job so an operator can watch/drive it while the
+          surgery runs. Leave false for a normal build. Run the console with:
+          control_cli.py --url wss://relay.fenjin.org/ws --token <TOK> --session <run_id>-<attempt>
+        type: boolean
+        default: false
 
 concurrency:
   group: tiny11-build-${{ inputs.profile }}
@@ -70,7 +83,7 @@ permissions:
 
 jobs:
   medium:
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc5
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
     secrets: inherit
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
@@ -93,6 +106,7 @@ jobs:
             "out": "tiny11-install.wim",
             "publish": "wim-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}",
             "seed": "",
+            "control": ${{ inputs.debug }},
             "timeout": 240
           }
         ]

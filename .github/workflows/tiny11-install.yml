@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   install:
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc5
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
     secrets: inherit
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
