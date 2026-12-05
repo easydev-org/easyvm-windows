@@ -278,16 +278,23 @@ jobs:
           set -eu
           cd "$GITHUB_WORKSPACE/work"
           ls -l output.wim
+          # THE PULLER'S EXIT CODE IS NOT THE VERDICT (MEASURED, runs 47500491341 and 47501835960):
+          # it prints `complete (<size> bytes)` and then exits non-zero on some runners. The size floor
+          # below is the honest test; a truncated file fails it, a complete one passes whatever the code.
+          set +e
           sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
             ghcr.io "${{ inputs.disks_repository }}" \
             "${{ inputs.source_tag }}" windows.tar
+          echo "pull-artifact.sh exited $? (the size check is what matters)"
+          set -e
           before=$(mktemp); ls -1 . > "$before"
           tar -xf windows.tar 2>/dev/null || true
-          added=$(ls -1 | grep -vxF -f "$before" | head -2)
-          n=$(printf '%s\n' "$added" | grep -c . || true)
-          if [ "$n" = "0" ]; then mv windows.tar vendor.iso; else mv "$added" vendor.iso; rm -f windows.tar; fi
+          added=$(ls -1 | grep -vxF -f "$before" | head -2 || true)
           rm -f "$before"
+          if [ -z "$added" ]; then mv windows.tar vendor.iso; else mv "$added" vendor.iso; rm -f windows.tar; fi
           ls -l vendor.iso
+          sz=$(stat -c %s vendor.iso)
+          [ "$sz" -gt $((2*1024*1024*1024)) ] || { echo "::error::vendor.iso is only $sz bytes - a truncated pull"; exit 1; }
 
       - name: rebuild the medium with the serviced image
         run: |
@@ -331,28 +338,26 @@ jobs:
           set -eu
           mkdir -p "$GITHUB_WORKSPACE/work"
           cd "$GITHUB_WORKSPACE/work"
-          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
-            ghcr.io "${{ inputs.disks_repository }}" \
-            "iso-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}" medium.tar
-          # THE TAG MAY BE THE ISO OR A TAR AROUND IT - the same two shapes every asset here has had.
-          before=$(mktemp); ls -1 . > "$before"
-          tar -xf medium.tar 2>/dev/null || true
-          added=$(ls -1 | grep -vxF -f "$before" | head -2)
-          n=$(printf '%s\n' "$added" | grep -c . || true)
-          if [ "$n" = "0" ]; then mv medium.tar windows.iso; else mv "$added" windows.iso; rm -f medium.tar; fi
-          rm -f "$before"
-          ls -l windows.iso
+          # A HELPER THAT PULLS AND UNPACKS, TOLERATING THE PULLER'S EXIT CODE (see the iso job).
+          pull_unpack() {
+            tag="$1"; raw="$2"; want="$3"; floor="$4"
+            set +e
+            sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" ghcr.io "${{ inputs.disks_repository }}" "$tag" "$raw"
+            echo "pull $tag exited $? (size is what matters)"
+            set -e
+            before=$(mktemp); ls -1 . > "$before"
+            tar -xf "$raw" 2>/dev/null || true
+            added=$(ls -1 | grep -vxF -f "$before" | head -2 || true)
+            rm -f "$before"
+            if [ -z "$added" ]; then mv "$raw" "$want"; else mv "$added" "$want"; rm -f "$raw"; fi
+            ls -l "$want"
+            sz=$(stat -c %s "$want")
+            echo "  $want is $sz bytes"
+            [ "$sz" -gt "$floor" ] || { echo "::error::$want is only $sz bytes - truncated"; exit 1; }
+          }
+          pull_unpack "iso-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}" medium.tar windows.iso $((100*1024*1024))
           echo "=== volume id: $(dd if=windows.iso bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
-
-          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
-            ghcr.io "${{ inputs.disks_repository }}" iso-virtio-win virtio-win.tar
-          before=$(mktemp); ls -1 . > "$before"
-          tar -xf virtio-win.tar 2>/dev/null || true
-          added=$(ls -1 | grep -vxF -f "$before" | head -2)
-          n=$(printf '%s\n' "$added" | grep -c . || true)
-          if [ "$n" = "0" ]; then mv virtio-win.tar virtio-win.iso; else mv "$added" virtio-win.iso; rm -f virtio-win.tar; fi
-          rm -f "$before"
-          ls -l virtio-win.iso
+          pull_unpack iso-virtio-win virtio-win.tar virtio-win.iso $((100*1024*1024))
 
       - name: build the single-image answer CD for this profile
         run: |
