@@ -489,11 +489,15 @@ Say "=== removing WinRE"
 $recovery = Join-Path $Mount "Windows\System32\Recovery"
 if (Test-Path -LiteralPath $recovery) {
     Take $recovery
+    # = DELETE winre.wim; DO NOT LEAVE A ZERO-BYTE FILE ================================
+    #
+    # MEASURED (install of the WinRE-only medium): replacing winre.wim with a ZERO-BYTE file makes
+    # Windows Setup answer "Windows 11 installation has failed" during apply - Setup validates the
+    # recovery image and a 0-byte one is a corrupt image, not "recovery disabled". A MISSING winre.wim
+    # is the state a recovery-disabled image ships in, so it is deleted outright; Setup re-stages its
+    # own winre for the WinPE it needs from the install media.
     $winre = Join-Path $recovery "winre.wim"
-    Remove-Item -LiteralPath $winre -Force -ErrorAction SilentlyContinue
-    # THE EMPTY FILE, NOT A MISSING ONE: Setup's recovery step looks the path up and treats a
-    # missing winre.wim as a broken installation, while a zero-length one is "recovery disabled".
-    New-Item -ItemType File -Path $winre -Force | Out-Null
+    if (Test-Path -LiteralPath $winre) { Remove-Item -LiteralPath $winre -Force -ErrorAction SilentlyContinue }
 }
 }
 
