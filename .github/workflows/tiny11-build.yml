@@ -124,12 +124,23 @@ jobs:
           set -e
           echo "pull-artifact.sh exited $prc (its size check is what matters)"
           ls -l medium.bin
+          # = AN EMPTY `grep` MUST NOT KILL THE STEP UNDER `set -e`/`pipefail` ==================
+          #
+          # MEASURED (run 47500926901): the pull returned 0 and the file was the right size, and then
+          # the step died 12 ms later - `added=$(... | grep -vxF -f ...)` returns 1 when the tar
+          # extracted nothing (a bare ISO), and under `set -e`+pipefail that 1 aborted the script. The
+          # tar path is only ever needed for a WRAPPED medium; a bare ISO is the common case.
           before=$(mktemp); ls -1 . > "$before"
           tar -xf medium.bin 2>/dev/null || true
-          added=$(ls -1 | grep -vxF -f "$before" | head -2)
-          n=$(printf '%s\n' "$added" | grep -c . || true)
-          if [ "$n" = "0" ]; then mv medium.bin windows.iso; else mv "$added" windows.iso; rm -f medium.bin; fi
+          added=$(ls -1 | grep -vxF -f "$before" | head -2 || true)
           rm -f "$before"
+          if [ -z "$added" ]; then
+            # the pulled file WAS the ISO
+            mv medium.bin windows.iso
+          else
+            mv "$added" windows.iso
+            rm -f medium.bin
+          fi
           ls -l windows.iso
           sz=$(stat -c %s windows.iso)
           echo "windows.iso is $sz bytes"
