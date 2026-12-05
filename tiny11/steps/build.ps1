@@ -273,17 +273,26 @@ while ($true) {
         Fail ("the mount stalled ({0} files, {1} min) - DISM wedged; a fresh attempt has a clean state" -f $files, $elapsed)
     }
 }
+# = THE SUCCESS TEST IS THE MOUNTED IMAGE, NOT THE JOB'S CAPTURED EXIT CODE ==========
+#
+# MEASURED (this is the bug that failed a run whose mount had actually WORKED): `Receive-Job` came
+# back EMPTY - the job's `& dism ...; $LASTEXITCODE` output was not delivered reliably through the
+# job channel - so `"$mrc" -ne "0"` was TRUE for an empty string and the script wrote
+# `TINY11-FAIL mount failed (exit )` while the WIM was fully mounted (its 76 MB SOFTWARE hive was
+# there). A FAILED mount leaves an (almost) empty directory; a SUCCESSFUL one has the hives.
+#
+# So the verdict is the IMAGE: if `Windows\System32\config\SOFTWARE` is present and non-trivial, the
+# mount succeeded whatever the exit code said. Only when it is missing is the exit text printed as the
+# reason. This is the same rule the Linux legs use - prove the artifact, do not trust a status.
 $mrc = Receive-Job $mountJob
 Remove-Job $mountJob -Force -ErrorAction SilentlyContinue
-if ("$mrc" -ne "0" -and $mrc -ne 0) {
-    Say ("  mount output: " + (("$mrc" -split "[`r`n]" | Select-Object -Last 6) -join " | "))
-    Fail ("mount failed (exit " + "$mrc" + ")")
-}
-if (-not (Test-Path (Join-Path $Mount "Windows\System32\config\SOFTWARE"))) {
+$hive = Join-Path $Mount "Windows\System32\config\SOFTWARE"
+if (-not (Test-Path $hive) -or (Get-Item $hive).Length -lt 1MB) {
+    Say ("  mount output: " + (("$mrc" -split "[`r`n]" | Select-Object -Last 8) -join " | "))
     & dism.exe /English /Unmount-Image /MountDir:$Mount /Discard 2>&1 | Out-Null
-    Fail "the mount directory does not hold a Windows image after a successful mount"
+    Fail ("mount did not produce a Windows image (exit was '" + "$mrc" + "')")
 }
-Say "=== mounted"
+Say ("=== mounted ({0:N0} bytes of SOFTWARE hive)" -f (Get-Item $hive).Length)
 
 # ---- 5. the appx the list names
 #
