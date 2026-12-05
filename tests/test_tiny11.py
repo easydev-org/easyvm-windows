@@ -302,6 +302,25 @@ def test_the_medium_is_raw_and_the_disk_is_128_gib() -> None:
     assert "DISK_GB = 128" in text, "the builder disk is not 128 GiB"
 
 
+def test_the_build_runs_natively_on_a_windows_runner() -> None:
+    """THE MEDIUM MUST BE BUILT ON windows-latest WITH build.ps1 -Native, NOT IN A qemu VM.
+
+    MEASURED (probe run 47499223961): `New-WindowsImage`, `Mount-WindowsImage`, offline `reg load`,
+    `Dismount -Save` and `Dism /Export-Image /Compress:max` all run on windows-latest in seconds. So
+    the surgery is a native DISM job - no qemu builder VM, no 11 GiB disk, no share, and none of the
+    `Dism /Mount-Image` wedges that cost whole runs inside a VM.
+    """
+    wf = (HERE / ".github/workflows/tiny11-build.yml").read_text(encoding="utf-8")
+    medium = wf[wf.index("\n  medium:"):wf.index("\n  iso:")]
+    assert "runs-on: windows-latest" in medium, "the medium job is not on windows-latest"
+    assert "-Native" in medium, "the medium job does not call build.ps1 -Native"
+    assert "upload-artifact" in medium, "the medium job does not upload the serviced WIM"
+    assert "stage-python.yml" not in medium, "the medium job still uses the qemu stage-python workflow"
+    ps = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    assert "[switch]$Native" in ps, "build.ps1 has no -Native switch"
+    assert "output.wim" in ps, "build.ps1 does not write output.wim in native mode"
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

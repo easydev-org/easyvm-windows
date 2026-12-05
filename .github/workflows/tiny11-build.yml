@@ -70,32 +70,91 @@ permissions:
 
 jobs:
   medium:
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
-    secrets: inherit
-    with:
-      daemon_image_tag: ${{ inputs.daemon_image_tag }}
-      client_image_tag: ${{ inputs.client_image_tag }}
-      group: tiny11-build-${{ inputs.profile }}
-      disks_repository: ${{ inputs.disks_repository }}
-      disk_gb: "128"
-      user: vmuser
-      password: admin1
-      stages: |
-        [
-          {
-            "name": "tiny11-medium-${{ inputs.profile }}",
-            "script": "tiny11/steps/build-${{ inputs.profile == 'core' && 'core' || 'tiny11' }}.py",
-            "assets": {
-              "windows.iso": "${{ inputs.source_tag }}",
-              "disk.raw": "${{ inputs.builder_tag }}"
-            },
-            "pull": "",
-            "out": "tiny11-install.wim",
-            "publish": "wim-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}",
-            "seed": "",
-            "timeout": 240
+    # = THE OFFLINE SURGERY RUNS NATIVELY ON A GITHUB-HOSTED WINDOWS RUNNER =================
+    #
+    # MEASURED (probe run 47499223961): `New-WindowsImage`, `Mount-WindowsImage`, `reg load` on the
+    # offline hive, `Dismount-WindowsImage -Save` and `Dism /Export-Image /Compress:max` all run on
+    # `windows-latest` in SECONDS. So tiny11 no longer needs an inner qemu Windows VM to be the
+    # builder - the surgery is a plain DISM run on the runner, with no KVM, no 11 GiB builder disk,
+    # no agent, no share, and (crucially) NONE of the `Dism /Mount-Image` wedges that cost whole runs
+    # when the mount was inside a VM under CI I/O.
+    #
+    # WHAT THIS JOB DOES: pull the VENDOR medium from ghcr, unpack it with 7z, run `build.ps1` against
+    # its `install.wim` (mount -> remove Appx/Edge/OneDrive -> offline registry -> cleanup -> export),
+    # and upload the SERVICED WIM as a workflow artifact for the `iso` job. It does NOT build the ISO -
+    # that is `strip-anykey.py` on ubuntu-latest, where 7z/genisoimage/oscdimg-free rebuild lives.
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pull the VENDOR medium from ghcr (resumable, via Git Bash)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cd "$GITHUB_WORKSPACE/work"
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" \
+            "${{ inputs.source_tag }}" medium.bin
+          # THE TAG MAY BE THE ISO OR A TAR AROUND IT. `tar -xf` on a bare ISO extracts nothing and
+          # exits 0, so the entry COUNT is the test, not the exit status.
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf medium.bin 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2)
+          n=$(printf '%s\n' "$added" | grep -c . || true)
+          if [ "$n" = "0" ]; then mv medium.bin windows.iso; else mv "$added" windows.iso; rm -f medium.bin; fi
+          rm -f "$before"
+          ls -l windows.iso
+          echo "=== volume id: $(dd if=windows.iso bs=1 skip=$((16*2048+40)) count=32 2>/dev/null | tr -d '\0')"
+
+      - name: run the offline surgery on install.wim (native DISM)
+        shell: pwsh
+        env:
+          TINY11_PROFILE: ${{ inputs.profile }}
+          TINY11_WANT: "Windows 11 Pro"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "=== free space before ==="
+          Get-PSDrive C | ForEach-Object { "C: free {0:N1} GiB" -f ($_.Free/1GB) }
+          # TRIM WHAT THIS IMAGE DOES NOT NEED: the runner's own ~14 GiB of tool caches are not the
+          # vendor medium and the surgery needs ~30 GiB (a copy of the tree + the mount + the export).
+          # These are safe to drop and buy room on a fixed-size runner.
+          foreach ($d in 'C:\hostedtoolcache\windows\Python','C:\hostedtoolcache\windows\node',
+                         'C:\ProgramData\chocolatey\lib','C:\Program Files\Google') {
+            if (Test-Path $d) { try { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } catch {} }
           }
-        ]
+          Write-Host "=== free space after trim ==="
+          Get-PSDrive C | ForEach-Object { "C: free {0:N1} GiB" -f ($_.Free/1GB) }
+          # THE SCRIPT TAKES -Profile/-IsoDrive; the ISO is unpacked? No - build.ps1 reads a MOUNTED
+          # medium. On the runner we have the ISO FILE, not a mounted drive, so mount it first.
+          $iso = Join-Path $env:GITHUB_WORKSPACE 'work\windows.iso'
+          if (-not (Test-Path $iso)) { throw "no vendor ISO at $iso" }
+          $img = Mount-DiskImage -ImagePath $iso -PassThru
+          Start-Sleep -Seconds 3
+          $drive = ($img | Get-Volume | Select-Object -First 1).DriveLetter
+          if (-not $drive) { throw "could not mount the vendor ISO" }
+          Write-Host "=== vendor medium mounted at ${drive}:"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tiny11\steps\build.ps1" `
+              -Profile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch 'C:\tiny11' -Want $env:TINY11_WANT -Native
+          $rc = $LASTEXITCODE
+          Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
+          if ($rc -ne 0) { throw "build.ps1 exited $rc" }
+          if (-not (Test-Path 'C:\tiny11\output.wim')) { throw 'no serviced WIM at C:\tiny11\output.wim' }
+          "=== serviced WIM: {0:N2} GiB" -f ((Get-Item 'C:\tiny11\output.wim').Length/1GB)
+
+      - name: upload the serviced WIM for the iso job
+        uses: actions/upload-artifact@v4
+        with:
+          name: serviced-wim-${{ inputs.profile }}
+          path: C:\tiny11\output.wim
+          retention-days: 7
 
   iso:
     # = THE MEDIUM REBUILD, ON ubuntu-latest BECAUSE THAT IS WHERE THE TOOLS ARE ==========
@@ -123,19 +182,20 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq p7zip-full genisoimage xorriso wimtools
 
-      - name: pull the serviced WIM and the VENDOR medium it replaces in
+      - name: download the serviced WIM (built on windows-latest) and pull the VENDOR medium
+        uses: actions/download-artifact@v4
+        with:
+          name: serviced-wim-${{ inputs.profile }}
+          path: "${{ github.workspace }}/work"
+
+      - name: pull the VENDOR medium (its boot.wim, fonts and boot images are reused)
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -eu
-          mkdir -p "$GITHUB_WORKSPACE/work"
           cd "$GITHUB_WORKSPACE/work"
-          # THE SERVICED WIM (from the medium stage's publish tag)
-          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
-            ghcr.io "${{ inputs.disks_repository }}" \
-            "wim-${{ inputs.profile == 'core' && 'tiny11core' || 'tiny11' }}" serviced.wim
-          ls -l serviced.wim
-          # THE VENDOR MEDIUM, WHICH SUPPLIES boot.wim, the fonts and the boot images
+          ls -l output.wim
           sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
             ghcr.io "${{ inputs.disks_repository }}" \
             "${{ inputs.source_tag }}" windows.tar
@@ -152,7 +212,7 @@ jobs:
           set -eu
           python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" \
             --iso "$GITHUB_WORKSPACE/work/vendor.iso" \
-            --wim "$GITHUB_WORKSPACE/work/serviced.wim" \
+            --wim "$GITHUB_WORKSPACE/work/output.wim" \
             --out "$GITHUB_WORKSPACE/work/tiny11.iso"
           ls -l "$GITHUB_WORKSPACE/work/tiny11.iso"
 

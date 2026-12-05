@@ -50,7 +50,14 @@ param(
     [string]$IsoDrive = "",
     [string]$Scratch = "C:\tiny11",
     [string]$ShareUrl = "http://172.30.0.1:8080/shared/",
-    [string]$Want = "Windows 11 Pro"
+    [string]$Want = "Windows 11 Pro",
+    # = -Native: WRITE THE SERVICED WIM LOCALLY, NO SHARE ================================
+    #
+    # Set by `tiny11-build.yml`'s `medium` job, which runs this ON A GITHUB WINDOWS RUNNER: there is
+    # no daemon share to upload to, so the finished WIM is copied to `C:\tiny11\output.wim` and the
+    # runner's `upload-artifact` step takes it. Without -Native the script uses the qemu/share path
+    # (the old builder-VM design), kept because the flag is the only difference.
+    [switch]$Native
 )
 
 # = THE CONFIG FILE THE WALKTHROUGH WRITES BESIDE THIS SCRIPT =========================
@@ -743,45 +750,44 @@ finished   = (Get-Date -Format "o")
 }
 $facts | ConvertTo-Json | Set-Content -Path (Join-Path $Scratch "build.json") -Encoding ascii
 
-Say "=== uploading the serviced install.wim to the host share"
-$curl = Join-Path $env:SystemRoot "System32\curl.exe"
-# = `-H "Expect:"` IS NOT OPTIONAL FOR A MULTI-GIBABYTE PUT ==========================
-#
-# MEASURED (run 47437447022): the export SUCCEEDED - `export: 4.28 GiB written` - and then this upload
-# HUNG for 94 minutes until the 9000 s surgery budget expired. That is curl's `Expect: 100-continue`
-# handshake deadlocking on a large `-T` PUT: curl sends the header, waits for the server's
-# `100 Continue`, and the daemon's share handler - which does not answer it - leaves curl waiting
-# forever. Sending an empty `Expect:` disables that wait and the body streams immediately.
-#
-# AND THERE IS A HARD `--max-time`, so a stalled upload is a FAILURE WITH ITS BYTES rather than a wait
-# that burns the whole budget. 1800 s is ~2.4 MB/s for 4.3 GiB - generous for a local bridge, and short
-# enough to fail. The size is checked afterwards; a truncated file is refused by the host.
-# = THE CURL UPLOAD RUNS UNDER `cmd /c` WITH A FILE FOR ITS OUTPUT =====================
-#
-# MEASURED (run 47459187785): the export SUCCEEDED (5.19 GiB written) and then the upload STILL hung -
-# and `--max-time 1800` did NOT fire, so curl was not even reaching its transfer loop. The cause is
-# `& $curl ... 2>&1`: PowerShell captures the whole transfer's stdout/stderr through a PIPE, and on a
-# multi-gigabyte body that pipe is what blocks, not curl. It is the same pipe class as the `start /b`
-# and `-RedirectStandardOutput` failures, once more.
-#
-# SO THE OUTPUT GOES TO A FILE, not a PowerShell stream: `cmd /c '"..." > log 2>&1'` lets curl write to
-# the disk and exit normally. `-s` silences the progress meter (which is the stderr that filled the
-# pipe). The exit code is read from `$LASTEXITCODE`, and the log is printed only on failure.
-$upLog = Join-Path $Scratch "upload.log"
-$shareWim = $ShareUrl + "tiny11-install.wim"
-$cmdLine = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 1800 -T "' + $wim + '" "' + $shareWim + '"'
-& cmd.exe /c ($cmdLine + ' > "' + $upLog + '" 2>&1')
-$rc = $LASTEXITCODE
-if ($rc -ne 0) {
-    $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
-    Fail ("uploading install.wim failed (curl exit $rc): " + $tail)
-}
-$shareJson = $ShareUrl + "tiny11-build.json"
-$cmdLine2 = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 120 -T "' + (Join-Path $Scratch "build.json") + '" "' + $shareJson + '"'
-& cmd.exe /c ($cmdLine2 + ' > "' + $upLog + '" 2>&1')
-if ($LASTEXITCODE -ne 0) {
-    $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
-    Fail ("uploading build.json failed (curl exit $LASTEXITCODE): " + $tail)
+if ($Native) {
+    # = NATIVE: COPY THE SERVICED WIM WHERE THE RUNNER'S upload-artifact STEP LOOKS ==========
+    #
+    # No share, no curl, no pipe. `Copy-Item` on the local NTFS volume (the source is C:\tiny11\tree,
+    # the target C:\tiny11\output.wim); a copy, not a move, so a failed copy leaves the tree intact.
+    Say "=== native mode: writing C:\tiny11\output.wim"
+    $outWim = Join-Path $Scratch "output.wim"
+    Copy-Item -LiteralPath $wim -Destination $outWim -Force
+    if (-not (Test-Path $outWim) -or (Get-Item $outWim).Length -lt 1GB) {
+        Fail "the serviced WIM copy is missing or too small at $outWim"
+    }
+    Say ("=== wrote {0} ({1:N2} GiB)" -f $outWim, ((Get-Item $outWim).Length / 1GB))
+} else {
+    Say "=== uploading the serviced install.wim to the host share"
+    $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+    # = `-H "Expect:"` IS NOT OPTIONAL FOR A MULTI-GIGABYTE PUT ==========================
+    #
+    # MEASURED (run 47437447022): the export SUCCEEDED - `export: 4.28 GiB written` - and then this
+    # upload HUNG for 94 minutes. That is curl's `Expect: 100-continue` handshake deadlocking on a
+    # large `-T` PUT; an empty `Expect:` disables the wait. And the upload runs under `cmd /c` with its
+    # output to a FILE, because `& $curl ... 2>&1` captures the whole transfer through a PowerShell
+    # pipe that blocks on a multi-gigabyte body (MEASURED, run 47459187785).
+    $upLog = Join-Path $Scratch "upload.log"
+    $shareWim = $ShareUrl + "tiny11-install.wim"
+    $cmdLine = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 1800 -T "' + $wim + '" "' + $shareWim + '"'
+    & cmd.exe /c ($cmdLine + ' > "' + $upLog + '" 2>&1')
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) {
+        $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
+        Fail ("uploading install.wim failed (curl exit $rc): " + $tail)
+    }
+    $shareJson = $ShareUrl + "tiny11-build.json"
+    $cmdLine2 = '"' + $curl + '" -sS -H "Expect:" --retry 3 --max-time 120 -T "' + (Join-Path $Scratch "build.json") + '" "' + $shareJson + '"'
+    & cmd.exe /c ($cmdLine2 + ' > "' + $upLog + '" 2>&1')
+    if ($LASTEXITCODE -ne 0) {
+        $tail = if (Test-Path $upLog) { (Get-Content $upLog -Tail 8) -join " | " } else { "(no log)" }
+        Fail ("uploading build.json failed (curl exit $LASTEXITCODE): " + $tail)
+    }
 }
 
 Say ("TINY11-OK {0}" -f $wimSize)
