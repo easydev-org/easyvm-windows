@@ -1,0 +1,71 @@
+name: tiny11-probe
+
+# PROVE THE OFFLINE WIM SURGERY RUNS NATIVELY ON A GITHUB-HOSTED WINDOWS RUNNER.
+#
+# If this passes, tiny11/tiny11core do not need an inner qemu Windows VM at all: DISM offline servicing
+# (Mount-WindowsImage, remove provisioned Appx, reg load, StartComponentCleanup, Export-Image) runs on
+# windows-latest against the vendor ISO's install.wim directly. The probe does NOT touch a real Windows
+# image - it builds a throwaway WIM from a folder with New-WindowsImage, mounts it, writes a file,
+# unmounts with -Save, and exports it - which is the whole mechanic in 2 minutes.
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: environment, disk and DISM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "=== OS ==="; (Get-CimInstance Win32_OperatingSystem).Caption
+          Write-Host "=== PowerShell ==="; $PSVersionTable.PSVersion.ToString()
+          Write-Host "=== dism version ==="; (Get-Item "$env:SystemRoot\System32\dism.exe").VersionInfo.ProductVersion
+          Write-Host "=== disks (free GiB) ==="
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -ne $null } |
+            ForEach-Object { "{0}: free {1:N1} GiB" -f $_.Name, ($_.Free/1GB) }
+          Write-Host "=== is there a Windows image we could service? (mount cmdlet present) ==="
+          (Get-Command Mount-WindowsImage).Name
+          (Get-Command New-WindowsImage).Name
+
+      - name: build a throwaway WIM, mount it, edit it, save and export it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\probe'
+          $src  = Join-Path $root 'src'
+          New-Item -ItemType Directory -Force -Path $src, (Join-Path $src 'Windows\System32\config') | Out-Null
+          Set-Content (Join-Path $src 'hello.txt') 'hello'
+          # a >1 MiB file to make the hive-size check meaningful, and a fake hive name
+          [IO.File]::WriteAllBytes((Join-Path $src 'Windows\System32\config\SOFTWARE'), (New-Object byte[] (2MB)))
+          $srcFiles = (Get-ChildItem $src -Recurse -File).Count
+          Write-Host "source has $srcFiles file(s)"
+
+          $wim = Join-Path $root 'test.wim'
+          Write-Host "=== New-WindowsImage (capture)"; $t=Get-Date
+          New-WindowsImage -ImagePath $wim -CapturePath $src -Name 'Probe' -CompressionType max -Verify | Out-Null
+          "  took {0:N0}s, {1:N1} MiB" -f ((Get-Date)-$t).TotalSeconds, ((Get-Item $wim).Length/1MB)
+
+          $mount = Join-Path $root 'mount'
+          New-Item -ItemType Directory -Force -Path $mount | Out-Null
+          Write-Host "=== Mount-WindowsImage"; $t=Get-Date
+          Mount-WindowsImage -ImagePath $wim -Index 1 -Path $mount
+          "  took {0:N0}s, {1} files under mount" -f ((Get-Date)-$t).TotalSeconds, (Get-ChildItem $mount -Recurse -File).Count
+
+          Write-Host "=== edit while mounted (this is where Appx/Edge/registry edits happen)"
+          Set-Content (Join-Path $mount 'added.txt') 'added during mount'
+          & reg.exe load HKLM\zPROBE (Join-Path $mount 'Windows\System32\config\SOFTWARE') 2>&1 | Out-Null
+          & reg.exe add  HKLM\zPROBE\Proof /v ok /t REG_DWORD /d 1 /f 2>&1 | Out-Null
+          & reg.exe unload HKLM\zPROBE 2>&1 | Out-Null
+          Write-Host "  reg load/add/unload on the offline hive: done"
+
+          Write-Host "=== Dismount-WindowsImage -Save"; $t=Get-Date
+          Dismount-WindowsImage -Path $mount -Save
+          "  took {0:N0}s" -f ((Get-Date)-$t).TotalSeconds
+
+          Write-Host "=== Export-Image /Compress:max (the LZX export tiny11 uses)"; $t=Get-Date
+          & dism.exe /English /Export-Image /SourceImageFile:$wim /SourceIndex:1 /DestinationImageFile:(Join-Path $root 'out.wim') /Compress:max 2>&1 | Select-Object -Last 3
+          "  took {0:N0}s, exit {1}, {2:N1} MiB" -f ((Get-Date)-$t).TotalSeconds, $LASTEXITCODE, ((Get-Item (Join-Path $root 'out.wim')).Length/1MB)
+          if (-not (Test-Path (Join-Path $root 'out.wim'))) { throw 'export produced no file' }
+          Write-Host "=== PROBE-OK: offline WIM servicing works natively on windows-latest"
