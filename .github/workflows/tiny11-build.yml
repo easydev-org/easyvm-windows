@@ -58,22 +58,6 @@ on:
       source_tag:
         description: "the VENDOR medium to service"
         default: "iso-windows-11"
-      # = OPTIONAL LIVE CONSOLE (ghactrl), SET BY `ghactrl-cli dispatch` ==================
-      #
-      # A normal `gh workflow run` leaves these empty and the console step is skipped. `ghactrl-cli
-      # dispatch --job X --target tiny11` fills them with a jobname, a ONE-TIME secret and the server
-      # address, and `easydev-org/ghactrl/action@main` opens a console an operator drives with
-      # `ghactrl operator --job X --exec "..."`. There is NO repository secret and NO long-lived token:
-      # the secret is minted per dispatch and is useless after the job.
-      jobname:
-        description: "ghactrl console name (empty = no console; set by ghactrl-cli dispatch)"
-        default: ""
-      secret:
-        description: "ghactrl one-time secret (set by ghactrl-cli dispatch; never committed)"
-        default: ""
-      server:
-        description: "ghactrl server wss address (set by ghactrl-cli dispatch)"
-        default: ""
 
 concurrency:
   group: tiny11-build-${{ inputs.profile }}
@@ -176,12 +160,6 @@ jobs:
       checks: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: live console (ghactrl) — only when dispatched with a jobname
-        if: ${{ github.event.inputs.jobname != '' }}
-        uses: easydev-org/ghactrl/action@main
-        with:
-          release: v0.0.1
 
       - name: download the vendor ISO (fetched on Linux)
         uses: actions/download-artifact@v4
