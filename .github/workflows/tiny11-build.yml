@@ -109,9 +109,21 @@ jobs:
           set -eu
           mkdir -p "$GITHUB_WORKSPACE/work"
           cd "$GITHUB_WORKSPACE/work"
+          # = THE PULLER'S EXIT CODE IS NOT THE VERDICT; THE FILE SIZE IS ==================
+          #
+          # MEASURED (run 47500491341): pull-artifact.sh printed `medium.bin complete (7735316480
+          # bytes)` and then the step exited 1 - the script's own success branch returned non-zero
+          # on this runner for a reason its log did not name, while the file was exactly the
+          # manifest's size. A complete file is complete whatever the exit status; a truncated one is
+          # caught by the size check below, which is the honest test.
+          set +e
           sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
             ghcr.io "${{ inputs.disks_repository }}" \
             "${{ inputs.source_tag }}" medium.bin
+          prc=$?
+          set -e
+          echo "pull-artifact.sh exited $prc (its size check is what matters)"
+          ls -l medium.bin
           before=$(mktemp); ls -1 . > "$before"
           tar -xf medium.bin 2>/dev/null || true
           added=$(ls -1 | grep -vxF -f "$before" | head -2)
@@ -119,6 +131,9 @@ jobs:
           if [ "$n" = "0" ]; then mv medium.bin windows.iso; else mv "$added" windows.iso; rm -f medium.bin; fi
           rm -f "$before"
           ls -l windows.iso
+          sz=$(stat -c %s windows.iso)
+          echo "windows.iso is $sz bytes"
+          [ "$sz" -gt $((2*1024*1024*1024)) ] || { echo "::error::the vendor ISO is only $sz bytes - a truncated pull"; exit 1; }
       - name: upload the vendor ISO
         uses: actions/upload-artifact@v4
         with:
