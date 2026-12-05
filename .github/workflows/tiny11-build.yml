@@ -192,8 +192,13 @@ jobs:
           }
           Write-Host "=== free space after trim ==="
           Get-PSDrive C | ForEach-Object { "C: free {0:N1} GiB" -f ($_.Free/1GB) }
-          # THE SCRIPT TAKES -Profile/-IsoDrive; the ISO is unpacked? No - build.ps1 reads a MOUNTED
-          # medium. On the runner we have the ISO FILE, not a mounted drive, so mount it first.
+          # = THE SCRATCH GOES WHERE THE FREE SPACE IS ======================================
+          #
+          # MEASURED over the ghactrl console on a real windows-latest runner: C: has ~30 GiB and D:
+          # ("Temporary Storage") has ~147 GiB; GITHUB_WORKSPACE lives on D:. The surgery needs a copy
+          # of the medium (~6 GiB) + the mount (~15 GiB) + the export (~6 GiB), which does NOT fit on
+          # C:. So the scratch is a directory on the workspace volume, derived from GITHUB_WORKSPACE
+          # (D:\a\<repo>\<repo>) rather than hardcoded to C:.
           $iso = Join-Path $env:GITHUB_WORKSPACE 'work\windows.iso'
           if (-not (Test-Path $iso)) { throw "no vendor ISO at $iso" }
           $img = Mount-DiskImage -ImagePath $iso -PassThru
@@ -202,18 +207,23 @@ jobs:
           if (-not $drive) { throw "could not mount the vendor ISO" }
           Write-Host "=== vendor medium mounted at ${drive}:"
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tiny11\steps\build.ps1" `
-              -Profile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch 'C:\tiny11' -Want $env:TINY11_WANT -Native
+              -Profile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11') -Want $env:TINY11_WANT -Native
           $rc = $LASTEXITCODE
           Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
           if ($rc -ne 0) { throw "build.ps1 exited $rc" }
-          if (-not (Test-Path 'C:\tiny11\output.wim')) { throw 'no serviced WIM at C:\tiny11\output.wim' }
-          "=== serviced WIM: {0:N2} GiB" -f ((Get-Item 'C:\tiny11\output.wim').Length/1GB)
+          $outWim = Join-Path (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11') 'output.wim'
+          if (-not (Test-Path $outWim)) { throw "no serviced WIM at $outWim" }
+          # COPY IT INTO THE WORKSPACE so upload-artifact names a clean, single path (no `..`, no
+          # dependence on where the artifact action resolves `${{ github.workspace }}`). The copy is on
+          # the same D: volume, so it is cheap; the scratch original is cleaned by the runner.
+          Copy-Item -LiteralPath $outWim -Destination (Join-Path $env:GITHUB_WORKSPACE 'serviced.wim') -Force
+          "=== serviced WIM: {0:N2} GiB at work/serviced.wim" -f ((Get-Item (Join-Path $env:GITHUB_WORKSPACE 'serviced.wim')).Length/1GB)
 
       - name: upload the serviced WIM for the iso job
         uses: actions/upload-artifact@v4
         with:
           name: serviced-wim-${{ inputs.profile }}
-          path: C:\tiny11\output.wim
+          path: ${{ github.workspace }}/serviced.wim
           retention-days: 7
 
   iso:
@@ -255,7 +265,7 @@ jobs:
         run: |
           set -eu
           cd "$GITHUB_WORKSPACE/work"
-          ls -l output.wim
+          ls -l serviced.wim
           # THE PULLER'S EXIT CODE IS NOT THE VERDICT (MEASURED, runs 47500491341 and 47501835960):
           # it prints `complete (<size> bytes)` and then exits non-zero on some runners. The size floor
           # below is the honest test; a truncated file fails it, a complete one passes whatever the code.
@@ -279,7 +289,7 @@ jobs:
           set -eu
           python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" \
             --iso "$GITHUB_WORKSPACE/work/vendor.iso" \
-            --wim "$GITHUB_WORKSPACE/work/output.wim" \
+            --wim "$GITHUB_WORKSPACE/work/serviced.wim" \
             --out "$GITHUB_WORKSPACE/work/tiny11.iso"
           ls -l "$GITHUB_WORKSPACE/work/tiny11.iso"
 
