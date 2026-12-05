@@ -305,6 +305,22 @@ def test_the_medium_is_raw_and_the_disk_is_128_gib() -> None:
     assert "DISK_GB = 128" in text, "the builder disk is not 128 GiB"
 
 
+def test_the_workflow_passes_BuildProfile_not_Profile() -> None:
+    """THE PROFILE PARAMETER IS `-BuildProfile`; `-Profile` IS SILENTLY IGNORED BY `powershell -File`.
+
+    MEASURED (core build run 47518828447): the workflow passed `-Profile core`, but build.ps1's
+    parameter is `-BuildProfile` (renamed from `$Profile`, an automatic variable). PowerShell accepted
+    the undeclared `-Profile` as a stray argument, so `$BuildProfile` stayed `tiny11` and the core-only
+    sections never ran - a tiny11 image was published AS tiny11core. Guarded now by a hard profile
+    check, and pinned here so the workflow cannot regress to `-Profile`.
+    """
+    wf = (HERE / ".github/workflows/tiny11-build.yml").read_text(encoding="utf-8")
+    assert "-BuildProfile $env:TINY11_PROFILE" in wf, "the workflow does not pass -BuildProfile"
+    assert "-Profile $env:TINY11_PROFILE" not in wf, "the workflow still passes -Profile (ignored)"
+    ps = (HERE / "tiny11/steps/build.ps1").read_text(encoding="utf-8")
+    assert '$BuildProfile -notin @("tiny11", "core")' in ps, "build.ps1 has no profile guard"
+
+
 def test_the_build_runs_natively_on_a_windows_runner() -> None:
     """THE MEDIUM MUST BE BUILT ON windows-latest WITH build.ps1 -Native, NOT IN A qemu VM.
 

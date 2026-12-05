@@ -207,7 +207,7 @@ jobs:
           if (-not $drive) { throw "could not mount the vendor ISO" }
           Write-Host "=== vendor medium mounted at ${drive}:"
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tiny11\steps\build.ps1" `
-              -Profile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11') -Want $env:TINY11_WANT -Native
+              -BuildProfile $env:TINY11_PROFILE -IsoDrive "${drive}:" -Scratch (Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'tiny11') -Want $env:TINY11_WANT -Native
           $rc = $LASTEXITCODE
           Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
           if ($rc -ne 0) { throw "build.ps1 exited $rc" }

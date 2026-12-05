@@ -75,6 +75,18 @@ if (Test-Path $configPath) {
     if ($cfg.share_url) { $ShareUrl = $cfg.share_url }
 }
 
+# = A WRONG PROFILE MUST FAIL, NOT SILENTLY BUILD THE DEFAULT ==========================
+#
+# MEASURED (core build run 47518828447): the workflow passed `-Profile core`, but this script's
+# parameter is `-BuildProfile` (renamed from `$Profile`, which is a PowerShell automatic variable).
+# An undeclared `-Profile` is accepted by `powershell -File` as a stray argument, NOT an error, so
+# `$BuildProfile` stayed `tiny11` and the "core" build ran every core-only section FALSE - it produced
+# a tiny11 image and published it as tiny11core. A silent wrong artifact is the worst outcome, so an
+# unknown profile is fatal here.
+if ($BuildProfile -notin @("tiny11", "core")) {
+    Fail ("unknown profile '" + $BuildProfile + "' (must be tiny11 or core)")
+}
+
 $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
 $Log = Join-Path $Scratch "build.log"
