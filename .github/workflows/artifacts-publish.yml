@@ -284,6 +284,7 @@ jobs:
           # laid at the root by strip-anykey. tiny11/tiny11core do not take this branch.
           ans_args=""
           if [ "${{ matrix.artifact.tag }}" = "iso-server2025" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/work"
             python3 "$GITHUB_WORKSPACE/scripts/build-answer.py" \
               --profile server2025-core \
               --want "Windows Server 2025 SERVERDATACENTERCORE" \

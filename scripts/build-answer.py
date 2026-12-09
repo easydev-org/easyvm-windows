@@ -746,6 +746,7 @@ def main():
             raise SystemExit("--xml-only needs --template and --out")
         with open(args.template, encoding="utf-8") as f:
             text = substitute(f.read(), values)
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(text.replace("\r\n", "\n"))
         print("  wrote %s (%d bytes)" % (args.out, os.path.getsize(args.out)))
