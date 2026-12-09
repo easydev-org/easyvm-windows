@@ -1,0 +1,72 @@
+name: windows-server2025-smoke
+
+# DOES THE PUBLISHED SERVER 2025 DISK BOOT AND ANSWER AS A HEADLESS MACHINE?
+#
+# = WHY ITS OWN WORKFLOW ==============================================================
+#
+# A Server Core disk has NO desktop: it boots to a SAC/text console, and the client smoke's "wait for a
+# light screen (mean > 60)" gate would sit out its whole budget on a perfectly booted guest. So the smoke
+# for this disk is `server2025/steps/smoke-qga.py`, which skips the screen gate and proves arrival the
+# only honest way for a headless guest: the disk boots, the baked-in easyvm-agent answers `/healthz`, and
+# it runs `ver`. This workflow pins that script and that disk so the check is one dispatch, not a
+# remembered `-f script=...`.
+#
+# = WHAT THE DISK UNDER TEST IS =======================================================
+#
+# `windows-server2025` is built by `windows-server2025-build.yml`: `dism /Apply-Image` of Datacenter Core
+# (index 3), virtio drivers injected, bcdboot, and easyvm-agent baked in + registered as a boot SERVICE
+# (the only first-boot hook that fires on an applied image - see that workflow's notes).
+#
+# IT PUBLISHES NOTHING. `out:` is empty; the artifact is the recording, which is what a person watches
+# when the agent does not come up.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED Server disk to test"
+        default: "windows-server2025"
+      disks_repository:
+        description: "the ghcr repository that holds the disk"
+        default: "easydev-org/easyvm-windows"
+      daemon_image_tag:
+        description: "the easyvm daemon image"
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        description: "the easyvm-client image"
+        default: "v0.0.5-rc5"
+
+concurrency:
+  group: windows-server2025-smoke-${{ inputs.from_tag }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  smoke:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: windows-server2025-smoke-${{ inputs.from_tag }}
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "40"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "${{ inputs.from_tag }}-smoke",
+            "script": "server2025/steps/smoke-qga.py",
+            "assets": {
+              "disk.raw": "${{ inputs.from_tag }}"
+            },
+            "pull": "",
+            "out": "",
+            "timeout": 30
+          }
+        ]

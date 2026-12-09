@@ -45,26 +45,49 @@ the system packages, the WinSxS prune and /ResetBase.
 | only WinRE removal on                   | FAIL    |
 | WinRE kept, everything else aggressive  | PASS  <-- shipped |
 
-## Windows Server 2025 (route B: dism /Apply-Image)
+## Windows Server 2025 (route B: dism /Apply-Image) — PASSED
 
-`windows-server2025-build.yml` builds the Datacenter Core disk WITHOUT graphical Setup:
-diskpart VHDX -> `dism /Apply-Image` index 3 -> inject virtio drivers (viostor/vioscsi/NetKVM/
-Balloon/vioserial) -> `bcdboot /f UEFI` -> place SetupComplete.cmd + a boot-time SYSTEM service that
-detaches it (`start /b`, because SCM kills a 30 s+ ImagePath) -> the linux job converts the VHDX to the
-sparse raw `windows-server2025`.
+`windows-server2025-build.yml` builds the Datacenter Core disk WITHOUT the graphical installer:
 
-STATUS: the disk builds, and a smoke reaches **Windows Boot Manager** (`BdsDxe: starting Boot0008
-Windows Boot Manager` from `bootmgfw.efi`), on BOTH virtio-blk and SATA/AHCI. But the OS does not hand
-off: the screen goes black and easyvm-agent never answers, on either controller. So the applied image
-boots bootmgr and stops before userland.
+    diskpart: a dynamic VHDX (no Hyper-V module; windows-latest has none)
+    dism /Apply-Image  index 3 = Windows Server 2025 SERVERDATACENTERCORE  onto the Windows volume
+    dism /Add-Driver   viostor, vioscsi, NetKVM, Balloon, vioserial (from iso-virtio-win)
+    bcdboot /f UEFI    onto the ESP, + bcdedit /ems on (COM1 boot text)
+    bake easyvm-agent.exe into Windows\System32\easyvm, register it as a boot SERVICE
+    publish job (ubuntu): qemu-img convert the VHDX -> the sparse raw `windows-server2025`
 
-WHY THE GRAPHICAL INSTALLER WAS ABANDONED: nine attempts, Server Setup ignored every unattended answer
-(USB CD, IDE CD, ISO-root embed, a FAT floppy) and its WinPE drew a blank VGA frame - no image applied,
-no screen to see. Apply-Image is the offline path this repo trusts; it got further (bootmgr starts) but
-the OS hand-off is the remaining gap.
+`windows-server2025-smoke.yml` boots it headless and proves `easyvm-agent` answers.
 
-NEXT STEP (precise, not a guess): turn on boot serial text so the black screen becomes readable -
-`bcdedit /ems on` + `bcdedit /emssettings EMSPORT:1 EMSBAUDRATE:115200` in the image (or `bcdboot /v`),
-and read COM1 (the daemon already writes console.log). That names the BSOD/hand-off failure instead of a
-black frame. Likely then: a missing early-boot driver, or a BCD `device`/`osdevice` that bcdboot set to a
-volume the OS cannot open.
+STATUS: PASSED. The smoke reached `/healthz {"ok":true}` and `ver` answered
+`Microsoft Windows [Version 10.0.26100.32230]` in 157 s.
+
+### What failed, and why, on the way here (all measured)
+
+THE GRAPHICAL INSTALLER IS A DEAD END FOR SERVER. Nine install attempts: Server 2025 Setup ignored an
+unattended answer delivered FOUR ways (USB CD, IDE CD, an `Autounattend.xml` at the ISO root, a real
+1.44 MB FAT floppy), and its WinPE drew a BLANK frame through our VGA capture - so the leg could neither
+apply the image (disk stayed 0 MiB) nor see the screen it was stuck on.
+
+`dism /Apply-Image` is the offline servicing this repository already trusts (tiny11 builds media with
+it), turned on a DISK. It got the OS to boot - but three things had to be fixed, each found by a real
+failure:
+
+  * **"BLACK SCREEN" WAS A LIE.** Turning on EMS (`bcdedit /ems on`, COM1 already captured to
+    `console.log`) showed the OS booting to a full Windows Server Datacenter Core - SAC came up, `CMD`
+    was available. virtio-vga simply does not display Server Core. The disk was never failing to boot.
+  * **NO LOGON, SO NO HOOK FIRED.** An Apply-Image disk has no account and does not auto-logon; RunOnce
+    (per-logon), a `cmd`-as-service (SCM's ~30 s START timeout kills a long script), and
+    `Windows\Panther\unattend.xml` all failed to install the agent. The one hook that fires with no
+    Setup, no account and no logon: a SERVICE whose ImagePath IS the agent binary - SCM starts it at
+    boot as SYSTEM and it stays up (a long-running exe, not a cmd). So the agent is BAKED ONTO THE DISK
+    and run as `EasyVMAgent` with `-connect 172.30.0.1:47590`; no download, no network race.
+  * **NO viostor = BOOT LOOP.** On virtio-blk the firmware looped `starting Boot0002 UEFI Misc Device`
+    forever: the applied image had no storage driver to see its own disk. `dism /Add-Driver` the virtio
+    set fixes it; the smoke then boots on SATA/AHCI (in-box `storahci`) so no injected storage driver
+    must load early, which is the most robust shape.
+
+### Odd bugs met (each cost a build)
+
+diskpart instead of New-VHD (no Hyper-V); read the ESP's drive letter AFTER assigning it (bcdboot /s `:`
+-> exit 87); don't reuse `$d` as a loop variable (it nulled the disk for bcdboot); a flat qemu arg list
+must drop `-device` AND its value as a PAIR (an odd count is "a flag whose argument went missing").
