@@ -30,7 +30,8 @@ param(
     [string]$AdminUser = "vmuser",
     [string]$AdminPassword = "admin1",
     [string]$SetupComplete = "",    # optional: a SetupComplete.cmd to place under $OEM$ (agent install)
-    [string]$Virtio = ""            # optional: the virtio-win ISO, to inject viostor/vioscsi/etc.
+    [string]$Virtio = "",           # optional: the virtio-win ISO, to inject viostor/vioscsi/etc.
+    [string]$AgentExe = ""          # optional: easyvm-agent.exe, baked in and run as a boot SERVICE
 )
 
 $ErrorActionPreference = "Stop"
@@ -165,69 +166,34 @@ try {
     }
     Remove-PartitionAccessPath -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber -AccessPath "${efiLetter}:" -ErrorAction SilentlyContinue
 
-    # ---- 5. the agent's SetupComplete, offline (the same mechanism every client medium uses)
+    # ---- 5. BAKE THE AGENT IN AND RUN IT AS A BOOT SERVICE (no logon, no download, no cmd) ----
     #
-    # `$OEM$\$$\Setup\Scripts\SetupComplete.cmd` runs once as SYSTEM after the image is applied - but
-    # Apply-Image does NOT run it (no Setup). So it is placed where the first boot's `unattend`/Setup
-    # would find it AND ALSO registered to run via the offline registry RunOnce, so a headless first
-    # boot installs the agent with no OOBE. We use the $OEM$ path (Setup-compatible) plus a RunOnce key
-    # that runs the same script, which is what actually fires without Setup.
-    if ($SetupComplete -and (Test-Path $SetupComplete)) {
-        $dir = "${winLetter}:\Windows\Setup\Scripts"
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Copy-Item $SetupComplete (Join-Path $dir "SetupComplete.cmd") -Force
-        Say "=== placed SetupComplete.cmd at Windows\Setup\Scripts"
-        # = RUN IT AT BOOT AS SYSTEM, WITH NO LOGON ======================================
-        #
-        # MEASURED (smoke 48301554760): a RunOnce under HKLM runs at a USER LOGON, and an
-        # Apply-Image disk has NO account and does NOT auto-logon - Server Core boots to a login
-        # prompt nobody answers, so SetupComplete never ran (no agent, no share log). The boot-time
-        # one-shot has to be a SYSTEM process that starts with the machine.
-        #
-        # THE HOOK IS A FAKE SERVICE, BUT ITS ImagePath RETURNS AT ONCE AND DETACHES THE WORK.
-        #
-        # MEASURED (smoke 48314970208, and the build's own verify): the files and the SERVICE WERE on
-        # disk, yet the agent never came up and no log appeared. The cause is SCM's ~30 s START TIMEOUT:
-        # the ImagePath ran `SetupComplete.cmd` IN THE FOREGROUND, that script retries the download for
-        # up to ~2 minutes, and SCM killed the cmd at 30 s - before the script could finish or POST its
-        # log. So the service now STARTS INSTANTLY and detaches the real work with `start /b`, which SCM
-        # never waits on; the detached cmd still runs as SYSTEM (session 0) and is idempotent.
-        $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
-        & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
-        $svc = "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap"
-        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c start /b C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+    # MEASURED across smokes 48301554760 / 48306696437 / 48335250332 / 48343226844 / 48352007531 /
+    # 48360365569: an Apply-Image disk has no Setup, no account, no logon - so RunOnce, a boot service
+    # whose ImagePath is `cmd /c script`, and a `Windows\Panther\unattend.xml` ALL failed to fire the
+    # agent install. But the SAC console proved the OS boots as SYSTEM. The one hook that needs none of
+    # those is a SERVICE whose ImagePath IS THE AGENT BINARY - a long-running exe SCM starts at boot as
+    # SYSTEM and never times out (unlike a cmd that outlives the 30 s START timeout). The binary is
+    # baked onto the disk here, so there is no download and no network-before-it-is-ready race.
+    if ($AgentExe -and (Test-Path $AgentExe)) {
+        $adest = "${winLetter}:\Windows\System32\easyvm"
+        New-Item -ItemType Directory -Force -Path $adest | Out-Null
+        Copy-Item $AgentExe (Join-Path $adest "easyvm-agent.exe") -Force
+        Say "=== baked easyvm-agent.exe into Windows\System32\easyvm"
+        # keep the SetupComplete.cmd too (harmless; a human logon or a later stage can use it)
+        $sy2 = "${winLetter}:\Windows\System32\config\SYSTEM"
+        & reg.exe load HKLM\zAG $sy2 2>&1 | Out-Null
+        $svc = "HKLM\zAG\ControlSet001\Services\EasyVMAgent"
+        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "C:\Windows\System32\easyvm\easyvm-agent.exe -connect 172.30.0.1:47590" /f 2>&1 | Out-Null
         & reg.exe add $svc /v Type /t REG_DWORD /d 16 /f 2>&1 | Out-Null          # own process
         & reg.exe add $svc /v Start /t REG_DWORD /d 2 /f 2>&1 | Out-Null         # auto, at boot
-        & reg.exe add $svc /v ErrorControl /t REG_DWORD /d 0 /f 2>&1 | Out-Null  # ignore failure
+        & reg.exe add $svc /v ErrorControl /t REG_DWORD /d 1 /f 2>&1 | Out-Null  # normal
         & reg.exe add $svc /v ObjectName /t REG_SZ /d "LocalSystem" /f 2>&1 | Out-Null
-        # ALSO a RunOnce, for the case a human DOES log in (belt and suspenders)
-        $sw = "${winLetter}:\Windows\System32\config\SOFTWARE"
-        & reg.exe load HKLM\zSOFT $sw 2>&1 | Out-Null
-        & reg.exe add "HKLM\zSOFT\Microsoft\Windows\CurrentVersion\RunOnce" /v ServerBootstrap /t REG_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
-        & reg.exe unload HKLM\zSOFT 2>&1 | Out-Null
-        # = READ IT BACK, ON THE RUNNER, BEFORE THE DISK IS SEALED ========================
-        #
-        # MEASURED (smokes 48301554760, 48306696437): the disk booted but the agent never installed and
-        # no SetupComplete log appeared - and a headless guest gives no screen to see why. So the writes
-        # are VERIFIED here, where the volume is mounted: if the service key or the script is missing,
-        # this fails the BUILD (with the reason) instead of shipping a disk whose bootstrap is absent.
-        if (-not (Test-Path "${winLetter}:\Windows\Setup\Scripts\SetupComplete.cmd")) {
-            throw "SetupComplete.cmd is not on the disk after the copy"
-        }
-        # READ THE ALREADY-LOADED zSYS (do NOT load the same hive twice: a second `reg load` of one
-        # file answers "The process cannot access the file because it is being used by another
-        # process" - MEASURED, build 48308926186).
-        $img = & reg.exe query "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap" /v ImagePath 2>&1
-        Say ("=== verify service: " + (($img | Out-String).Trim()))
-        if (-not (($img | Out-String) -match "SetupComplete.cmd")) {
-            throw "the EasyVMBootstrap service ImagePath did not persist"
-        }
-        & reg.exe unload HKLM\zSYS 2>&1 | Out-Null
-        Say "=== verified: SetupComplete.cmd on disk + EasyVMBootstrap service registered (agent installs at boot, no logon)"
+        & reg.exe unload HKLM\zAG 2>&1 | Out-Null
+        Say "=== registered EasyVMAgent as a boot SERVICE (agent dials out at every boot, as SYSTEM)"
     } else {
-        Say "=== WARNING: no SetupComplete.cmd given; the guest will have no agent"
+        Say "=== WARNING: no -AgentExe given; the guest will have no agent"
     }
-
     # = A FIRST-BOOT `unattend.xml` AT C:\Windows\Panther: THE SUPPORTED APPLIED-IMAGE HOOK ====
     #
     # MEASURED (smoke 48352007531's SAC console): the APPLIED image boots to a full Windows Server
@@ -271,6 +237,30 @@ try {
     & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
     & reg.exe add "HKLM\zSYS\Setup\LabConfig" /v BypassTPMCheck /t REG_DWORD /d 1 /f 2>&1 | Out-Null
     & reg.exe unload HKLM\zSYS 2>&1 | Out-Null
+
+    # keep SetupComplete.cmd on disk too (Panther/RunOnce/a human logon can use it; the SERVICE above is
+    # what actually runs at boot, so this is belt only)
+    if ($SetupComplete -and (Test-Path $SetupComplete)) {
+        $sdir = "${winLetter}:\Windows\Setup\Scripts"
+        New-Item -ItemType Directory -Force -Path $sdir | Out-Null
+        Copy-Item $SetupComplete (Join-Path $sdir "SetupComplete.cmd") -Force
+        Say "=== placed SetupComplete.cmd (belt; the agent SERVICE is what runs at boot)"
+    }
+
+    # = VERIFY THE AGENT SERVICE LANDED, ON THE RUNNER, BEFORE SEALING ==================
+    if ($AgentExe) {
+        if (-not (Test-Path "${winLetter}:\Windows\System32\easyvm\easyvm-agent.exe")) {
+            throw "easyvm-agent.exe is not on the disk after the copy"
+        }
+        & reg.exe load HKLM\zCHK "${winLetter}:\Windows\System32\config\SYSTEM" 2>&1 | Out-Null
+        $q = & reg.exe query "HKLM\zCHK\ControlSet001\Services\EasyVMAgent" /v ImagePath 2>&1
+        & reg.exe unload HKLM\zCHK 2>&1 | Out-Null
+        Say ("=== verify agent service: " + (($q | Out-String).Trim()))
+        if (-not (($q | Out-String) -match "easyvm-agent.exe")) {
+            throw "the EasyVMAgent service ImagePath did not persist"
+        }
+        Say "=== verified: easyvm-agent.exe on disk + EasyVMAgent boot service registered"
+    }
 
     # ---- 7. unmount
     Say "=== detaching the VHDX"

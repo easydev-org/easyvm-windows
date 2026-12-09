@@ -95,6 +95,23 @@ jobs:
         shell: bash
         run: python3 scripts/emit-setup-complete.py "$GITHUB_WORKSPACE/work/SetupComplete.cmd"
 
+      - name: pull the easyvm-agent Windows binary (baked in, run as a boot service)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd "$GITHUB_WORKSPACE/work"
+          set +e
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" easyvm-agent-windows agent.bin
+          echo "pull exited $? (size decides)"
+          set -e
+          ls -l agent.bin
+          sz=$(stat -c %s agent.bin)
+          [ "$sz" -gt $((1*1024*1024)) ] || { echo "::error::agent.bin is only $sz bytes"; exit 1; }
+          head -c2 agent.bin | grep -q MZ || { echo "::error::agent.bin is not an MZ executable"; exit 1; }
+
       - name: build the disk with dism /Apply-Image (no Setup)
         shell: pwsh
         run: |
@@ -109,7 +126,8 @@ jobs:
           $virtio = Join-Path $env:GITHUB_WORKSPACE 'work\virtio.iso'
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\server2025\steps\build-disk.ps1" `
               -Iso $iso -Out $out -Index ${{ inputs.index }} -SizeGb 40 `
-              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc -Virtio $virtio
+              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc -Virtio $virtio `
+              -AgentExe (Join-Path $env:GITHUB_WORKSPACE 'work\agent.bin')
           if ($LASTEXITCODE -ne 0) { throw "build-disk.ps1 exited $LASTEXITCODE" }
           "=== VHDX: {0:N2} GiB" -f ((Get-Item $out).Length/1GB)
           $dest = Join-Path $env:GITHUB_WORKSPACE 'server2025.vhdx'
