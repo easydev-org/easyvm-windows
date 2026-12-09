@@ -30,6 +30,9 @@ on:
       disks_repository:
         description: "the ghcr repository that holds the disk"
         default: "easydev-org/easyvm-windows"
+      script:
+        description: "the smoke walkthrough (client 11/steps, or server2025/steps for a headless disk)"
+        default: "11/steps/smoke-qga.py"
 
 concurrency:
   group: windows-smoke-qga-${{ inputs.from_tag }}
@@ -56,7 +59,7 @@ jobs:
         [
           {
             "name": "${{ inputs.from_tag }}-smoke-qga",
-            "script": "11/steps/smoke-qga.py",
+            "script": "${{ inputs.script }}",
             "assets": {
               "disk.raw": "${{ inputs.from_tag }}"
             },
