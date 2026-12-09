@@ -56,13 +56,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     base = install_args(str(disk))
     args: list[str] = []
     for a in base:
-        if a == "virtio-blk-pci,drive=target":
-            continue  # drop the virtio disk controller
+        # THE REAL STRING HAS `bootindex=0` (11/steps' own vector); match it, or the target is attached
+        # twice ("Drive 'target' is already in use" - MEASURED, smoke 48339677447).
+        if a.startswith("virtio-blk-pci,drive=target"):
+            continue  # drop the virtio disk controller entirely
         args.append(a)
         if a == "file=%s,if=none,format=raw,id=target" % disk:
-            # add an AHCI controller and put the target disk on it
+            # add an AHCI controller and put the target disk on it (SATA port 0 -> default boot)
             args += ["-device", "ich9-ahci,id=sata",
-                     "-device", "ide-hd,drive=target,bus=sata.2"]
+                     "-device", "ide-hd,drive=target,bus=sata.0"]
     log_step("boot the published Server Core disk (SATA/AHCI, in-box storahci)")
     async with budget(BOOT_BUDGET, "the published disk") as step:
         await vm.launch(disk=str(disk), args=args,
