@@ -291,6 +291,7 @@ jobs:
               --template "$GITHUB_WORKSPACE/11/answer/Autounattend.xml" \
               --xml-only --out "$GITHUB_WORKSPACE/work/answer-root.xml"
             ans_args="--answer $GITHUB_WORKSPACE/work/answer-root.xml"
+            echo "answer-root=$GITHUB_WORKSPACE/work/answer-root.xml" >> "$GITHUB_OUTPUT"
           fi
           # THE TOOL COPIES A NON-INSTALLATION MEDIUM THROUGH UNCHANGED, so `$out` exists either way
           # and this step always publishes exactly one file under the one name it printed.
@@ -365,6 +366,35 @@ jobs:
           media-type: application/vnd.easydev.artifact
           token: ${{ github.token }}
           check-name: mirror-${{ matrix.artifact.tag }}
+
+      - name: build and push the Server answer floppy (server only)
+        # = THE ANSWER ON A FLOPPY, BECAUSE SERVER SETUP READS A: FIRST ==================
+        #
+        # MEASURED: Server WinPE ignored both the answer CD and an Autounattend.xml at the ISO root
+        # (installs 48273820149, 48284259570 - disk stayed 0 MiB). Windows Setup reads
+        # A:\\Autounattend.xml from a FLOPPY unconditionally, so the answer rendered for the embedded
+        # root copy is packed into a 1.44 MB FAT12 image here and published as `floppy-server2025`; the
+        # install leg attaches it with `-drive if=floppy`.
+        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.tag == 'iso-server2025'
+        run: |
+          set -eu
+          xml="${{ steps.noanykey.outputs.answer-root }}"
+          [ -n "$xml" ] && [ -f "$xml" ] || { echo "::error::no rendered answer at '$xml'"; exit 1; }
+          img="$GITHUB_WORKSPACE/work/server-answer.img"
+          python3 "$GITHUB_WORKSPACE/scripts/make-answer-floppy.py" "$xml" "$img"
+          echo "path=$img" >> "$GITHUB_OUTPUT"
+        id: floppy
+
+      - name: push the Server answer floppy
+        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.tag == 'iso-server2025'
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          path: ${{ steps.floppy.outputs.path }}
+          tag: floppy-server2025
+          repository: ${{ inputs.disks_repository || github.repository }}
+          media-type: application/vnd.easydev.artifact
+          token: ${{ github.token }}
+          check-name: mirror-floppy-server2025
 
   # APPLE'S RECOVERY IMAGE IS THE ONE INPUT THAT CANNOT BE A CATALOGUE ROW.
   #

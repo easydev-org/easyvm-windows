@@ -71,7 +71,7 @@ BOOT_PROMPT_RATIO = _L.BOOT_PROMPT_RATIO
 looks_like = _L.looks_like
 
 
-def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
+def server_install_args(disk: str, iso: str, answer: str, virtio: str, floppy: str = "") -> list[str]:
     """ltsc's machine, but with the SECURE-BOOT OVMF that carries the MICROSOFT 2023 keys.
 
     = WHY SERVER NEEDS A DIFFERENT FIRMWARE THAN EVERY CLIENT LEG =======================
@@ -123,6 +123,93 @@ def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[s
         if a == "usb-storage,bus=xhci.0,drive=media1":
             out[i] = "usb-storage,bus=xhci.0,drive=media1,removable=on"
     return out
+
+
+def make_answer_floppy(answer_iso: pathlib.Path, dest: pathlib.Path) -> bool:
+    """Write a 1.44 MB FAT12 floppy holding `Autounattend.xml`, extracted from the answer CD.
+
+    = WHY A FLOPPY, WHEN A CD AND AN EMBEDDED ROOT COPY BOTH FAILED ====================
+
+    MEASURED: Server 2025 WinPE did not scan the answer CD (language page), and even an
+    `Autounattend.xml` written at the ISO ROOT was not applied (install 48284259570: disk stayed 0 MiB).
+    Windows Setup reads `A:\\Autounattend.xml` from a FLOPPY FIRST, unconditionally, on every SKU - it is
+    the canonical unattended-server channel and it bypasses both the USB-scan and the media-root
+    ambiguity.
+
+    IT IS BUILT WITHOUT TOOLS: a FAT12 image is simple enough to lay out here (boot sector, two FATs,
+    a root directory, then the file at 512-byte clusters), so this does not depend on `mkfs.vfat`/
+    `mcopy` being in the client image. Returns False when the answer CD cannot be read (the leg then
+    runs without a floppy rather than crashing).
+    """
+    import struct
+    import zipfile
+    # extract Autounattend.xml from the answer ISO (ISO9660: 7z not guaranteed; try pycdlib-free parse)
+    xml = None
+    try:
+        import subprocess
+        r = subprocess.run(["7z", "x", "-so", str(answer_iso), "Autounattend.xml"],
+                           capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            xml = r.stdout
+    except Exception:  # noqa: BLE001
+        pass
+    if not xml:
+        return False
+    data = xml
+    # --- FAT12 1.44MB geometry: 512 B/sector, 18 sec/track, 2 heads, 80 tracks = 2880 sectors ---
+    SECT = 512
+    sectors = 2880
+    sec_per_cluster = 1
+    reserved = 1
+    fats = 2
+    fat_secs = 9
+    root_entries = 224
+    root_secs = (root_entries * 32 + SECT - 1) // SECT
+    data_start = reserved + fats * fat_secs + root_secs
+    total_clusters = (sectors - data_start) // sec_per_cluster
+    img = bytearray(sectors * SECT)
+    # boot sector
+    bs = bytearray(SECT)
+    bs[0:3] = b"\xEB\x3C\x90"; bs[3:11] = b"MSWIN4.1"
+    struct.pack_into("<H", bs, 11, SECT); bs[13] = sec_per_cluster; struct.pack_into("<H", bs, 14, reserved)
+    bs[16] = fats; struct.pack_into("<H", bs, 17, root_entries); struct.pack_into("<H", bs, 19, sectors)
+    bs[21] = 0xF0; struct.pack_into("<H", bs, 22, fat_secs); struct.pack_into("<H", bs, 24, 18)
+    struct.pack_into("<H", bs, 26, 2); struct.pack_into("<I", bs, 28, 0)
+    bs[36] = 0x00; bs[38] = 0x29; struct.pack_into("<I", bs, 39, 0x12345678)
+    bs[43:54] = b"NO NAME    "; bs[54:62] = b"FAT12   "; bs[510:512] = b"\x55\xAA"
+    img[0:SECT] = bs
+    # FAT12 entries: media + 2 EOF, then clusters for the file
+    n_clusters = (len(data) + SECT - 1) // SECT
+    fat = bytearray(fat_secs * SECT)
+    fat[0:3] = bytes([0xF0, 0xFF, 0xFF])
+    # cluster numbering starts at 2; entry i (cluster i) 12-bit
+    def set_fat(cl, val):
+        off = cl + cl // 2
+        if cl & 1:
+            fat[off] = (fat[off] & 0x0F) | ((val << 4) & 0xF0)
+            fat[off+1] = (val >> 4) & 0xFF
+        else:
+            fat[off] = val & 0xFF
+            fat[off+1] = (fat[off+1] & 0xF0) | ((val >> 8) & 0x0F)
+    for k in range(n_clusters):
+        cl = 2 + k
+        set_fat(cl, 0xFFF if k == n_clusters - 1 else cl + 1)
+    for f in range(fats):
+        base = (reserved + f * fat_secs) * SECT
+        img[base:base+len(fat)] = fat
+    # root dir entry
+    root_off = (reserved + fats * fat_secs) * SECT
+    name = b"AUTOUN~1XML"; ext = b"   "
+    ent = bytearray(32)
+    ent[0:8] = name.ljust(8, b" ")[:8]; ent[8:11] = b"XML"
+    ent[11] = 0x20; ent[26:28] = struct.pack("<H", 2)  # first cluster 2
+    struct.pack_into("<I", ent, 28, len(data))
+    img[root_off:root_off+32] = ent
+    # file data from cluster 2
+    dbase = data_start * SECT
+    img[dbase:dbase+len(data)] = data
+    dest.write_bytes(bytes(img))
+    return True
 
 
 async def press_firmware_key(step, vm) -> None:
@@ -199,10 +286,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     else:
         log_step("WARNING: no OVMF_VARS_4M.ms.fd; Server 2025 may fail to start its boot loader")
 
-    log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
+    floppy = work / "floppy.img"
+    log_step("boot the installer", "%s -> %s%s" % (iso.name, disk.name,
+             "" if floppy.exists() else " (no answer floppy)"))
     async with budget(BOOT_BUDGET, "boot the installer") as step:
         await vm.launch(disk=str(disk),
-                        args=server_install_args(str(disk), str(iso), str(answer), str(virtio)),
+                        args=server_install_args(str(disk), str(iso), str(answer), str(virtio), str(floppy)),
                         overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
     await walk.record(vm, work)
