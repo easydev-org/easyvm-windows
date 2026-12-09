@@ -139,7 +139,7 @@ try {
         $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
         & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
         $svc = "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap"
-        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c start \"\" /b cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c start /b C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
         & reg.exe add $svc /v Type /t REG_DWORD /d 16 /f 2>&1 | Out-Null          # own process
         & reg.exe add $svc /v Start /t REG_DWORD /d 2 /f 2>&1 | Out-Null         # auto, at boot
         & reg.exe add $svc /v ErrorControl /t REG_DWORD /d 0 /f 2>&1 | Out-Null  # ignore failure
