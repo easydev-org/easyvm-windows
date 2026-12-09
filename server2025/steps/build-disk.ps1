@@ -145,8 +145,25 @@ try {
         & reg.exe load HKLM\zSOFT $sw 2>&1 | Out-Null
         & reg.exe add "HKLM\zSOFT\Microsoft\Windows\CurrentVersion\RunOnce" /v ServerBootstrap /t REG_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
         & reg.exe unload HKLM\zSOFT 2>&1 | Out-Null
+        # = READ IT BACK, ON THE RUNNER, BEFORE THE DISK IS SEALED ========================
+        #
+        # MEASURED (smokes 48301554760, 48306696437): the disk booted but the agent never installed and
+        # no SetupComplete log appeared - and a headless guest gives no screen to see why. So the writes
+        # are VERIFIED here, where the volume is mounted: if the service key or the script is missing,
+        # this fails the BUILD (with the reason) instead of shipping a disk whose bootstrap is absent.
+        if (-not (Test-Path "${winLetter}:\Windows\Setup\Scripts\SetupComplete.cmd")) {
+            throw "SetupComplete.cmd is not on the disk after the copy"
+        }
+        & reg.exe load HKLM\zVERIFY $sy 2>&1 | Out-Null
+        $probe = & reg.exe query "HKLM\zVERIFY\ControlSet001\Services\EasyVMBootstrap" 2>&1
+        $img = & reg.exe query "HKLM\zVERIFY\ControlSet001\Services\EasyVMBootstrap" /v ImagePath 2>&1
+        & reg.exe unload HKLM\zVERIFY 2>&1 | Out-Null
+        Say ("=== verify service: " + (($img | Out-String).Trim()))
+        if (-not (($img | Out-String) -match "SetupComplete.cmd")) {
+            throw "the EasyVMBootstrap service ImagePath did not persist"
+        }
         & reg.exe unload HKLM\zSYS 2>&1 | Out-Null
-        Say "=== registered the boot-time EasyVMBootstrap service + RunOnce (agent installs at boot, no logon)"
+        Say "=== verified: SetupComplete.cmd on disk + EasyVMBootstrap service registered (agent installs at boot, no logon)"
     } else {
         Say "=== WARNING: no SetupComplete.cmd given; the guest will have no agent"
     }
