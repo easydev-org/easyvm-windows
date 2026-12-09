@@ -53,18 +53,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # applied image already carries, so no injected storage driver has to load to boot; the disk is
     # device-agnostic and only the MACHINE's controller changes. (The agent still needs NetKVM, which
     # build-disk injected.)
+    # THE VECTOR IS FLAT (`-device`, `virtio-blk-pci,...`, `-device`, ...), so a device is TWO list
+    # elements: dropping the value but not its `-device` (or vice versa) leaves an odd count - MEASURED
+    # (smoke 48341475735): "args: has 47 elements ... an odd count is a flag whose argument went
+    # missing". Skip the PAIR.
     base = install_args(str(disk))
     args: list[str] = []
-    for a in base:
-        # THE REAL STRING HAS `bootindex=0` (11/steps' own vector); match it, or the target is attached
-        # twice ("Drive 'target' is already in use" - MEASURED, smoke 48339677447).
-        if a.startswith("virtio-blk-pci,drive=target"):
-            continue  # drop the virtio disk controller entirely
+    i = 0
+    while i < len(base):
+        a = base[i]
+        if a == "-device" and i + 1 < len(base) and base[i + 1].startswith("virtio-blk-pci,drive=target"):
+            i += 2  # skip `-device` AND the virtio disk value
+            continue
         args.append(a)
         if a == "file=%s,if=none,format=raw,id=target" % disk:
-            # add an AHCI controller and put the target disk on it (SATA port 0 -> default boot)
             args += ["-device", "ich9-ahci,id=sata",
                      "-device", "ide-hd,drive=target,bus=sata.0"]
+        i += 1
     log_step("boot the published Server Core disk (SATA/AHCI, in-box storahci)")
     async with budget(BOOT_BUDGET, "the published disk") as step:
         await vm.launch(disk=str(disk), args=args,
