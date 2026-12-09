@@ -144,6 +144,25 @@ try {
     Say ("=== EFI partition at ${efiLetter}:")
     & bcdboot.exe "${winLetter}:\Windows" /s "${efiLetter}:" /f UEFI 2>&1 | ForEach-Object { $_ }
     if ($LASTEXITCODE -ne 0) { throw "bcdboot exited $LASTEXITCODE" }
+
+    # = TURN ON BOOT SERIAL TEXT, SO A BLACK SCREEN BECOMES READABLE ====================
+    #
+    # MEASURED (smokes 48335250332, 48343226844): the disk reaches Windows Boot Manager (BOOTMGR starts
+    # `bootmgfw.efi`) and then the screen is BLACK with no agent, on BOTH virtio-blk and SATA/AHCI - the
+    # OS stops before userland and a Server Core guest has no screen to say why. Emergency Management
+    # Services make the loader and the kernel write to COM1, and the daemon already records COM1 to
+    # `console.log`, so the next smoke SHOWS the stop instead of a black frame. Set on the OFFLINE BCD
+    # store that bcdboot just wrote.
+    $bcd = "${efiLetter}:\EFI\Microsoft\Boot\BCD"
+    if (Test-Path $bcd) {
+        Say "=== bcdedit /ems on + emssettings COM1 (boot text on the console)"
+        & bcdedit.exe /store $bcd /ems "{default}" on 2>&1 | ForEach-Object { $_ }
+        & bcdedit.exe /store $bcd /emssettings EMSPORT:1 EMSBAUDRATE:115200 2>&1 | ForEach-Object { $_ }
+        # and show the loaders' own progress on the console
+        & bcdedit.exe /store $bcd /set "{default}" bootux disabled 2>&1 | ForEach-Object { $_ }
+    } else {
+        Say "=== WARNING: no BCD at $bcd to enable EMS"
+    }
     Remove-PartitionAccessPath -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber -AccessPath "${efiLetter}:" -ErrorAction SilentlyContinue
 
     # ---- 5. the agent's SetupComplete, offline (the same mechanism every client medium uses)
