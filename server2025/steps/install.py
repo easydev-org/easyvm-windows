@@ -89,8 +89,21 @@ def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[s
     so only this leg switches.
     """
     args = list(_L.install_args(disk, iso, answer, virtio))
+    # = ATTACH THE ANSWER AS A SATA/IDE OPTICAL, NOT usb-storage ==========================
+    #
+    # MEASURED (install 48273820149): Server 2025 WinPE reached its LANGUAGE page and sat there -
+    # Setup had not found `Autounattend.xml`. The client legs mount the answer CD as `usb-storage` and
+    # Server enumerates USB differently at this stage. An optical (IDE) CD is scanned for
+    # `Autounattend.xml` by every Setup, so the answer's `usb-storage` device is swapped for an
+    # `ide-cd` on the same drive, and its USB device removed (the virtio CD stays on USB).
+    #   before: -drive file=<answer>,media=cdrom,readonly=on,if=none,id=media1
+    #           -device usb-storage,bus=xhci.0,drive=media1
+    #   after:  -drive file=<answer>,media=cdrom,readonly=on,if=none,id=media1
+    #           -device ide-cd,drive=media1
+    # The IDE controller in ltsc's args is `-device ide-cd,drive=media0` (the ISO). A q35 has ich9-ahci
+    # with enough ports for a second ide-cd.
     out: list[str] = []
-    for a in args:
+    for i, a in enumerate(args):
         # THE CODE (firmware) IS SECURE-BOOT-ENABLED. The VARS stay `OVMF_VARS.fd` - the DAEMON's
         # writable copy - because `OVMF_VARS_TEMPLATE` is set for this leg in the workflow, so the
         # daemon copies OVMF_VARS_4M.ms.fd into that name. Pointing the args at the package's
@@ -99,6 +112,10 @@ def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[s
             out.append("file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd")
         else:
             out.append(a)
+    # the answer is drive media1; its device line is the usb-storage that names drive=media1
+    for i, a in enumerate(out):
+        if a == "usb-storage,bus=xhci.0,drive=media1":
+            out[i] = "ide-cd,drive=media1"
     return out
 
 
