@@ -154,10 +154,10 @@ try {
         if (-not (Test-Path "${winLetter}:\Windows\Setup\Scripts\SetupComplete.cmd")) {
             throw "SetupComplete.cmd is not on the disk after the copy"
         }
-        & reg.exe load HKLM\zVERIFY $sy 2>&1 | Out-Null
-        $probe = & reg.exe query "HKLM\zVERIFY\ControlSet001\Services\EasyVMBootstrap" 2>&1
-        $img = & reg.exe query "HKLM\zVERIFY\ControlSet001\Services\EasyVMBootstrap" /v ImagePath 2>&1
-        & reg.exe unload HKLM\zVERIFY 2>&1 | Out-Null
+        # READ THE ALREADY-LOADED zSYS (do NOT load the same hive twice: a second `reg load` of one
+        # file answers "The process cannot access the file because it is being used by another
+        # process" - MEASURED, build 48308926186).
+        $img = & reg.exe query "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap" /v ImagePath 2>&1
         Say ("=== verify service: " + (($img | Out-String).Trim()))
         if (-not (($img | Out-String) -match "SetupComplete.cmd")) {
             throw "the EasyVMBootstrap service ImagePath did not persist"
