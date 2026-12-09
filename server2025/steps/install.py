@@ -71,6 +71,37 @@ BOOT_PROMPT_RATIO = _L.BOOT_PROMPT_RATIO
 looks_like = _L.looks_like
 
 
+def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
+    """ltsc's machine, but with the SECURE-BOOT OVMF that carries the MICROSOFT 2023 keys.
+
+    = WHY SERVER NEEDS A DIFFERENT FIRMWARE THAN EVERY CLIENT LEG =======================
+
+    MEASURED (installs 48268546953 and 48269709722): with the plain `OVMF_CODE_4M.fd`, the Server 2025
+    medium's own UEFI loader shows `Press any key to boot from CD or DVD`, and after it is answered (or
+    not) the firmware answers `failed to start Boot0004 UEFI DVD`. `failed to START` is not a missing
+    file - the EFI application loaded and was REJECTED. That is the UEFI Secure Boot CA: Server 2025's
+    `bootx64.efi` is signed with the **Windows UEFI CA 2023**, and a firmware whose db trusts only the
+    2011 CA refuses it.
+
+    `OVMF_CODE_4M.ms.fd` + `OVMF_VARS_4M.ms.fd` is the Microsoft-preloaded Secure Boot firmware; its
+    VARS carry the 2023 CAs (MEASURED: `Microsoft RSA Devices Root CA 2021`, `KEK 2K CA 2023`), so the
+    Server loader is trusted and starts. The client media also boot under it, but only Server NEEDS it,
+    so only this leg switches.
+    """
+    args = list(_L.install_args(disk, iso, answer, virtio))
+    out: list[str] = []
+    for a in args:
+        # THE CODE (firmware) IS SECURE-BOOT-ENABLED. The VARS stay `OVMF_VARS.fd` - the DAEMON's
+        # writable copy - because `OVMF_VARS_TEMPLATE` is set for this leg in the workflow, so the
+        # daemon copies OVMF_VARS_4M.ms.fd into that name. Pointing the args at the package's
+        # OVMF_VARS_4M.ms.fd here would hand qemu a READ-ONLY template it cannot register entries in.
+        if a == "file=/usr/share/OVMF/OVMF_CODE_4M.fd":
+            out.append("file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd")
+        else:
+            out.append(a)
+    return out
+
+
 async def press_firmware_key(step, vm) -> None:
     """PRESS RETURN ON THE RAW SERVER MEDIUM'S `Press any key to boot from CD or DVD`.
 
@@ -130,10 +161,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     _agent_name, _agent_token = _sa.stage_agent(work)
     log_step("the guest agent is in the share", "%s, token %s..." % (_agent_name, _agent_token[:6]))
 
+    # = THE SECURE-BOOT VARS, SEEDED BEFORE LAUNCH ===================================
+    #
+    # The DAEMON copies its own `OVMF_VARS_TEMPLATE` (plain, no 2023 keys) into `work/OVMF_VARS.fd`
+    # the first time it is absent, and that name is what the args use (a writable copy qemu can
+    # register boot entries in). We need the MS-keyed VARS there instead, so it is written FIRST -
+    # the daemon makes its copy only "when absent", so a file already present is left alone.
+    _varm = pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.ms.fd")
+    _varw = work / "OVMF_VARS.fd"
+    if _varm.exists():
+        import shutil
+        shutil.copyfile(_varm, _varw)
+        log_step("seeded Secure-Boot UEFI vars", "OVMF_VARS_4M.ms.fd -> %s" % _varw.name)
+    else:
+        log_step("WARNING: no OVMF_VARS_4M.ms.fd; Server 2025 may fail to start its boot loader")
+
     log_step("boot the installer", "%s -> %s" % (iso.name, disk.name))
     async with budget(BOOT_BUDGET, "boot the installer") as step:
         await vm.launch(disk=str(disk),
-                        args=install_args(str(disk), str(iso), str(answer), str(virtio)),
+                        args=server_install_args(str(disk), str(iso), str(answer), str(virtio)),
                         overlay=False, timeout_sec=BOOT_BUDGET, ssh=creds)
         step.note("qemu answered")
     await walk.record(vm, work)
