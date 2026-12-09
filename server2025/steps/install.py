@@ -213,62 +213,43 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         # 2 - THE APPLY PAGE, waited out by brightness with the key-answer task beside it. Identical
         # to a client medium: Server's setup draws the same `Installing N%` page.
-        log_step("2 - the image is applied (`Installing N%%`)")
-        async with budget(INSTALL_BUDGET, "the install's progress page") as step:
+        # = 2 - APPLY, THEN ARRIVAL - NO CLIENT PROGRESS PAGE =============================
+        #
+        # MEASURED (install 48282452514): Server 2025 does NOT draw the client `Installing N%` page -
+        # its setup is text-mode and the virtio-vga console reads EMPTY through the whole apply. A gate
+        # on `progress_page_showing` would sit out the whole INSTALL_BUDGET on a machine that is
+        # installing correctly. So the apply is not waited for by a picture: the answer the medium now
+        # carries (at its root) drives it, and the leg waits for the ARRIVAL signals directly - the
+        # disk growing past the floor and the easyvm-agent answering `ver`. A short window still runs
+        # the key helper first, in case a firmware prompt appears before setup starts.
+        log_step("2 - applying the image (no client progress page on Server)")
+        async with budget(INSTALL_BUDGET + DESKTOP_BUDGET, "the server to come up") as step:
             answering = asyncio.create_task(press_firmware_key(step, vm))
+            ex = None
             try:
                 while True:
-                    frame = await vm.screenshot()
-                    if frame.width != 1920:
-                        step.note("waiting for 1920x1080 (this frame is %dx%d)"
-                                  % (frame.width, frame.height))
-                        await step.sleep(3)
-                        continue
-                    if await asyncio.to_thread(progress_page_showing, frame):
-                        step.note("the install's progress page is up")
-                        break
-                    _txt = (await asyncio.to_thread(frame.read_text)).strip().replace("\n", " ")[:70]
-                    step.note("not the progress page yet | screen said %r" % _txt)
-                    await step.sleep(5)
+                    written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+                    try:
+                        reply = await vm.agent("/healthz", timeout=10.0)
+                        if getattr(reply, "status", None) == 200:
+                            r = await vm.agent("/exec", body={"sh": "ver"}, timeout=60.0)
+                            if getattr(r, "status", None) == 0 and (r.output or "").strip():
+                                ex = r
+                                step.note("agent answered `ver`: %s"
+                                          % (r.output or "").strip().splitlines()[0][:120])
+                                break
+                    except Exception:  # noqa: BLE001 - not adopted yet is "not up yet"
+                        pass
+                    step.note("waiting: disk %d MiB, agent not up yet" % written)
+                    await step.sleep(10)
             finally:
                 answering.cancel()
 
-        # = 3 - ARRIVAL, HEADLESS: THE DISK GREW AND THE AGENT ANSWERS ===================
-        #
-        # THERE IS NO DESKTOP TO WAIT FOR. Server Core draws a blank console once the image is
-        # applied, then reboots into itself; the only proof it is up is that it RUNS something. So:
-        # the disk must have grown past the floor (the same 512 MiB floor the publish step uses - a
-        # picture or a boot on an unwritten disk is not an install), and the easyvm-agent must answer
-        # `/healthz` and then `ver`.
-        #
-        # THIS IS THE WHOLE ARRIVAL BUDGET. Apply + first logon on Server Core is minutes; the budget
-        # is the install's tail plus the desktop budget, the same column the client legs give their
-        # last page.
-        log_step("3 - Server Core is up when the disk is written and the agent answers")
-        ex = None
-        async with budget(INSTALL_BUDGET + DESKTOP_BUDGET, "the server to come up") as step:
-            while True:
-                written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
-                # THE AGENT: retried every poll while the disk is still short or the agent is not up.
-                try:
-                    reply = await vm.agent("/healthz", timeout=10.0)
-                    if getattr(reply, "status", None) == 200:
-                        r = await vm.agent("/exec", body={"sh": "ver"}, timeout=60.0)
-                        if getattr(r, "status", None) == 0 and (r.output or "").strip():
-                            ex = r
-                            step.note("agent answered `ver`: %s"
-                                      % (r.output or "").strip().splitlines()[0][:120])
-                            break
-                except Exception:  # noqa: BLE001 - not adopted yet is "not up yet", retried by the loop
-                    pass
-                step.note("waiting: disk %d MiB, agent not up yet" % written)
-                await step.sleep(10)
-
+        # 3 - THE ARRIVAL WAS PROVEN IN STEP 2. Floor check, then record what answered.
         written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
         if written < 512:
             raise SystemExit(
-                "the agent answered but the disk allocates only %d MiB - nothing was written to it"
-                % written)
+                "the agent answered but the disk allocates only %d MiB - nothing was written" % written)
         log_step("the install is over", "disk %d MiB allocated" % written)
         log_step("agent exec ver", "%d %r" % (ex.status, (ex.output or "")[:200]))
     finally:
