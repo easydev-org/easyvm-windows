@@ -166,7 +166,13 @@ PROFILES = {
     # silently, and the specialize pass sets the admin account, RDP and the serial console.
     "server2025-core": {
         "key": "",
-        "want": "Windows Server 2025 Standard Core",
+        # THE EXACT NAME FROM THE MEDIUM'S OWN TABLE (wim-editions.py): the Evaluation ISO names its
+        # images with an ALL-CAPS suffix - `Windows Server 2025 SERVERSTANDARDCORE` is index 1, and
+        # that is the headless (Core, no GUI) Standard image. `--want` is matched by name, so this
+        # string is the medium's spelling, not a title-cased guess. MEASURED: an earlier
+        # "Windows Server 2025 Standard Core" selected nothing and the answer build refused with the
+        # whole table.
+        "want": "Windows Server 2025 SERVERSTANDARDCORE",
         "arch": "amd64",
         "labconfig": False,
         "select": "name",
