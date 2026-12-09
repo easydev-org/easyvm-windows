@@ -237,7 +237,13 @@ jobs:
         # 75+ minutes where the vendor image takes 833 s. That is ONE observation, and a leg can also
         # simply be slow or unlucky - so the exclusion is reverted and the rebuilt image is given
         # another run before any conclusion is drawn from a single sample.
-        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows'
+        # EVERY WINDOWS MEDIUM EXCEPT SERVER 2025 IS REBUILT no-prompt. Server 2025 is published
+        # RAW: MEASURED (install run 48258809792), the strip-anykey rebuild of the Server ISO produced a
+        # medium whose UEFI DVD entry the firmware could not load ("failed to load Boot0004 UEFI QEMU
+        # DVD-ROM ...: Not Found"), so it never booted. The client media rebuild fine; Server's
+        # firmware layout is different. The vendor medium boots with its own EFI loader and a
+        # `Press any key` prompt that `answer_the_firmware` presses, so it is passed through unchanged.
+        if: steps.wanted.outputs.wanted == 'yes' && matrix.artifact.group == 'windows' && matrix.artifact.tag != 'iso-server2025'
         run: |
           set -eu
           # THE PULLED FILE IS NAMED BY ITS TAG - `.../iso-windows-11`, no `.iso` on the end - because
