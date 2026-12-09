@@ -173,6 +173,9 @@ PROFILES = {
         # "Windows Server 2025 Standard Core" selected nothing and the answer build refused with the
         # whole table.
         "want": "Windows Server 2025 SERVERDATACENTERCORE",
+        # SERVER HAS ITS OWN MINIMAL ANSWER TEMPLATE: the client template's OOBE/AutoLogon made Server
+        # Setup ignore the file (measured). See server2025/answer/Autounattend.xml.
+        "template": "server2025/answer/Autounattend.xml",
         "arch": "amd64",
         "labconfig": False,
         "select": "name",

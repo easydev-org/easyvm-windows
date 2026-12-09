@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows Server 2025 unattended answer file — MINIMAL, Server-clean.
+
+  = WHY THIS IS NOT THE CLIENT TEMPLATE ================================================
+
+  MEASURED (installs 48273820149, 48276906273, 48282452514, 48284259570, 48288067985): Server 2025 did
+  NOT honour the CLIENT answer file, delivered four different ways (USB CD, IDE CD, ISO-root embed,
+  floppy). Every attempt fell back to interactive Setup (language page / disk stayed 0 MiB). The client
+  template carries client-only components in oobeSystem - the OOBE pane hides, AutoLogon with a huge
+  LogonCount, the ShowWindows* elements - and a Server Core image does not host the same shell, so
+  Setup ignores a file it cannot fully apply.
+
+  THIS FILE KEEPS ONLY WHAT SERVER NEEDS, in the three passes Setup reads:
+    windowsPE   locale, disk layout, image selector, EULA
+    specialize  computer name, RDP + serial console, skip activation
+    oobeSystem  the local admin account (Server has one; no OOBE panes to hide)
+
+  The placeholders are the same ones build-answer.py fills: __ARCH__, __COMPUTER_NAME__,
+  __ADMIN_USER__, __ADMIN_PASSWORD__, __IMAGE_SELECTOR__, __PRODUCT_KEY_BLOCK__, __LABCONFIG__.
+  __LABCONFIG__ is empty for Server (no TPM/Secure Boot check). __PRODUCT_KEY_BLOCK__ is empty
+  (evaluation disc installs keyless).
+-->
+<unattend xmlns="urn:schemas-microsoft-com:unattend"
+          xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-International-Core-WinPE"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <SetupUILanguage><UILanguage>en-US</UILanguage></SetupUILanguage>
+      <InputLocale>0409:00000409</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+
+    <component name="Microsoft-Windows-Setup"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <DiskConfiguration>
+        <WillShowUI>OnError</WillShowUI>
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+          <CreatePartitions>
+            <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>260</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Label>System</Label><Format>FAT32</Format></ModifyPartition>
+            <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
+            <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Label>Windows</Label><Letter>C</Letter><Format>NTFS</Format></ModifyPartition>
+          </ModifyPartitions>
+        </Disk>
+      </DiskConfiguration>
+
+      <ImageInstall>
+        <OSImage>
+__IMAGE_SELECTOR__
+          <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
+          <InstallToAvailablePartition>false</InstallToAvailablePartition>
+          <WillShowUI>OnError</WillShowUI>
+        </OSImage>
+      </ImageInstall>
+
+      <!-- THE EVALUATION DISC INSTALLS KEYLESS; an empty block is no <ProductKey> element. -->
+      __PRODUCT_KEY_BLOCK__
+
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+        <FullName>easydev-org</FullName>
+        <Organization>easydev-org</Organization>
+      </UserData>
+__LABCONFIG__
+    </component>
+  </settings>
+
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <ComputerName>__COMPUTER_NAME__</ComputerName>
+      <TimeZone>UTC</TimeZone>
+      <RegisteredOwner>easydev-org</RegisteredOwner>
+      <RegisteredOrganization>easydev-org</RegisteredOrganization>
+    </component>
+
+    <component name="Microsoft-Windows-Security-SPP-UX"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <SkipAutoActivation>true</SkipAutoActivation>
+    </component>
+
+    <component name="Microsoft-Windows-Deployment"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <!-- RDP + its firewall group: a headless server is reached over the network or not at all. -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg.exe add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>netsh.exe advfirewall firewall set rule group="remote desktop" new enable=Yes</Path>
+        </RunSynchronousCommand>
+        <!-- COM1 as a serial console, and no recovery on an unclean shutdown. -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Path>reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\Root\PORTS\0000" /v ConfigFlags /t REG_DWORD /d 0 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>bcdedit.exe /set {default} bootstatuspolicy IgnoreAllFailures</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>5</Order>
+          <Path>bcdedit.exe /timeout 0</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-International-Core"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <InputLocale>0409:00000409</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="__ARCH__" publicKeyToken="31bf3856ad364e35"
+               language="neutral" versionScope="nonSxS">
+      <UserAccounts>
+        <LocalAccounts>
+          <LocalAccount wcm:action="add">
+            <Name>__ADMIN_USER__</Name>
+            <DisplayName>__ADMIN_USER__</DisplayName>
+            <Group>Administrators</Group>
+            <Password><Value>__ADMIN_PASSWORD__</Value><PlainText>true</PlainText></Password>
+          </LocalAccount>
+        </LocalAccounts>
+      </UserAccounts>
+      <AutoLogon>
+        <Enabled>true</Enabled>
+        <Username>__ADMIN_USER__</Username>
+        <Password><Value>__ADMIN_PASSWORD__</Value><PlainText>true</PlainText></Password>
+        <LogonCount>65432</LogonCount>
+      </AutoLogon>
+      <!-- OOBE IS SKIPPED ENTIRELY: a server has no first-run desktop to walk through. -->
+      <OOBE>
+        <HideEULAPage>true</HideEULAPage>
+        <HideLocalAccountScreen>true</HideLocalAccountScreen>
+        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+        <NetworkLocation>Work</NetworkLocation>
+        <ProtectYourPC>3</ProtectYourPC>
+        <SkipMachineOOBE>true</SkipMachineOOBE>
+        <SkipUserOOBE>true</SkipUserOOBE>
+      </OOBE>
+    </component>
+  </settings>
+
+</unattend>

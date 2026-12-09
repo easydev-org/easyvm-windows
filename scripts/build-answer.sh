@@ -32,6 +32,20 @@ virtio_iso=${3:?the virtio-win ISO the drivers come from}
 out=${4:?where to write the answer ISO}
 
 here=$(dirname "$0")
+repo=$(dirname "$here")
+
+# THE TEMPLATE IS PER FAMILY: server2025 has its own minimal answer (a client template makes Server
+# Setup ignore the file - measured). Any profile WITHOUT a `template` keeps 11/answer/Autounattend.xml.
+template=$(python3 - "$here" "$family" <<'PYEOF'
+import sys, importlib.util
+here, family = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("ba", here + "/build-answer.py")
+ba = importlib.util.module_from_spec(spec); spec.loader.exec_module(ba)
+print(ba.PROFILES[family].get("template", "11/answer/Autounattend.xml"))
+PYEOF
+)
+case "$template" in /*) : ;; *) template="$repo/$template" ;; esac
+[ -f "$template" ] || { echo "no answer template at $template" >&2; exit 1; }
 [ -f "$windows_iso" ] || { echo "no Windows medium at $windows_iso" >&2; exit 1; }
 [ -f "$virtio_iso" ] || { echo "no virtio-win ISO at $virtio_iso" >&2; exit 1; }
 
@@ -57,7 +71,7 @@ if [ "$single" = "yes" ]; then
     python3 "$here/build-answer.py" \
         --profile "$family" \
         --single-image \
-        --template "$(dirname "$here")/11/answer/Autounattend.xml" \
+        --template "$template" \
         --virtio-iso "$virtio_iso" \
         --out "$out" \
         --label "ANSWER"
@@ -120,7 +134,7 @@ esac
 python3 "$here/build-answer.py" \
     --profile "$family" \
     "$@" \
-    --template "$(dirname "$here")/11/answer/Autounattend.xml" \
+    --template "$template" \
     --virtio-iso "$virtio_iso" \
     --out "$out" \
     --label "ANSWER"

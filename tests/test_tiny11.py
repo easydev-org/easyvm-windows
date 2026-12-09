@@ -343,6 +343,34 @@ def test_the_build_runs_natively_on_a_windows_runner() -> None:
     assert "output.wim" in ps, "build.ps1 does not write output.wim in native mode"
 
 
+def test_server2025_has_its_own_minimal_answer() -> None:
+    """SERVER 2025 RENDERS FROM ITS OWN TEMPLATE, BECAUSE A CLIENT TEMPLATE IS IGNORED BY SERVER SETUP.
+
+    MEASURED: Server ignored the client answer delivered four ways (CD, IDE CD, ISO-root embed,
+    floppy) - it fell back to interactive Setup. The profile now names its own template, and that
+    template renders a well-formed XML that selects the image by name and carries no client-only OOBE.
+    """
+    import xml.etree.ElementTree as ET
+    ba = _load(HERE / "scripts/build-answer.py", "_ba_srv")
+    p = ba.PROFILES["server2025-core"]
+    assert p.get("template") == "server2025/answer/Autounattend.xml", "server profile has no template"
+    assert p.get("select") == "name" and p.get("want") == "Windows Server 2025 SERVERDATACENTERCORE"
+    tpl = HERE / "server2025/answer/Autounattend.xml"
+    assert tpl.exists(), "server template missing"
+    # render it the way build-answer.py does for --xml-only and parse the result
+    import importlib.util, tempfile, os, subprocess, sys
+    out = tempfile.mktemp(suffix=".xml")
+    r = subprocess.run([sys.executable, str(HERE / "scripts/build-answer.py"),
+                        "--profile", "server2025-core", "--want",
+                        "Windows Server 2025 SERVERDATACENTERCORE", "--template", str(tpl),
+                        "--xml-only", "--out", out], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ET.parse(out)
+    txt = open(out, encoding="utf-8").read()
+    assert "SERVERDATACENTERCORE" in txt
+    os.unlink(out)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

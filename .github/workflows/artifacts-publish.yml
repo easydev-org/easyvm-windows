@@ -288,7 +288,7 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/build-answer.py" \
               --profile server2025-core \
               --want "Windows Server 2025 SERVERDATACENTERCORE" \
-              --template "$GITHUB_WORKSPACE/11/answer/Autounattend.xml" \
+              --template "$GITHUB_WORKSPACE/server2025/answer/Autounattend.xml" \
               --xml-only --out "$GITHUB_WORKSPACE/work/answer-root.xml"
             ans_args="--answer $GITHUB_WORKSPACE/work/answer-root.xml"
             echo "answer-root=$GITHUB_WORKSPACE/work/answer-root.xml" >> "$GITHUB_OUTPUT"
