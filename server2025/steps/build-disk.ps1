@@ -109,16 +109,20 @@ try {
         Start-Sleep -Seconds 2
         $vdrive = (($vimg | Get-Volume | Select-Object -First 1).DriveLetter) + ":"
         # the same five the client answer CD ships (build-answer.py DRIVERS); w11 tree is right for 26100
-        foreach ($d in @("viostor\w11\amd64", "vioscsi\w11\amd64", "NetKVM\w11\amd64",
-                         "Balloon\w11\amd64", "vioserial\w11\amd64")) {
-            $inf = Join-Path "$vdrive" "$d"
+        # THE LOOP VARIABLE MUST NOT BE `$d`: `$d` is the DISK OBJECT the partition calls below use,
+        # and reusing it to hold a driver path string made `$d.Number` null - MEASURED (build
+        # 48328059581): "Cannot validate argument on parameter 'DiskNumber'. The argument is null" at
+        # bcdboot, after the drivers loaded. So the driver dirs iterate as `$drv`.
+        foreach ($drv in @("viostor\w11\amd64", "vioscsi\w11\amd64", "NetKVM\w11\amd64",
+                           "Balloon\w11\amd64", "vioserial\w11\amd64")) {
+            $inf = Join-Path "$vdrive" "$drv"
             if (Test-Path (Join-Path $inf "*.inf")) {
-                Say "=== dism /Add-Driver $d"
+                Say "=== dism /Add-Driver $drv"
                 & dism.exe /English /Image:"${winLetter}:\" /Add-Driver /Driver:$inf /Recurse 2>&1 |
                     ForEach-Object { $_ }
-                if ($LASTEXITCODE -ne 0) { Say "  (driver $d exited $LASTEXITCODE - continuing)" }
+                if ($LASTEXITCODE -ne 0) { Say "  (driver $drv exited $LASTEXITCODE - continuing)" }
             } else {
-                Say "  (no $d on the virtio medium - skipped)"
+                Say "  (no $drv on the virtio medium - skipped)"
             }
         }
         Dismount-DiskImage -ImagePath $Virtio -ErrorAction SilentlyContinue
