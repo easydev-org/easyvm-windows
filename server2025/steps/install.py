@@ -112,10 +112,16 @@ def server_install_args(disk: str, iso: str, answer: str, virtio: str) -> list[s
             out.append("file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd")
         else:
             out.append(a)
-    # the answer is drive media1; its device line is the usb-storage that names drive=media1
+    # = THE ANSWER USB IS MARKED REMOVABLE, WHICH IS WHAT SETUP SCANS =====================
+    #
+    # MEASURED: the client legs' answer on a plain usb-storage is found by CLIENT Setup but Server 2025
+    # WinPE sat on its language page (install 48273820149) - Setup did not treat the USB CD as a scanned
+    # volume. `removable=on` makes qemu present it as removable media, which Server Setup scans for
+    # `Autounattend.xml`. (An `ide-cd` swap failed qemu outright: the q35 default IDE bus holds one
+    # unit, the ISO already uses it.)
     for i, a in enumerate(out):
         if a == "usb-storage,bus=xhci.0,drive=media1":
-            out[i] = "ide-cd,drive=media1"
+            out[i] = "usb-storage,bus=xhci.0,drive=media1,removable=on"
     return out
 
 
