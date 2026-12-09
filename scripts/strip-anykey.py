@@ -342,6 +342,15 @@ def main():
     ap.add_argument("--wim", default="",
                     help="replace the vendor sources/install.wim with this serviced one before "
                          "rebuilding")
+    # = EMBED Autounattend.xml AT THE MEDIUM ROOT ======================================
+    #
+    # Windows Setup reads `\Autounattend.xml` from the ROOT of the installation medium
+    # UNCONDITIONALLY, on every SKU including Server - it does not have to find a second disc. This is
+    # for Server 2025, whose WinPE did NOT scan the separate answer CD (install runs 48273820149 and
+    # 48276906273: it sat on the language page), while a client medium finds the same answer off a USB
+    # CD. Putting it beside `sources/` is the path every Setup honours.
+    ap.add_argument("--answer", default="",
+                    help="write this Autounattend.xml to the medium ROOT (sources/ is not needed)")
     args = ap.parse_args()
     if not os.path.exists(args.iso):
         raise SystemExit("no ISO at %s" % args.iso)
@@ -394,6 +403,14 @@ def main():
         # sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd - see install_setup_complete() for why
         # it is under `sources/` and not at the medium root.
         install_setup_complete(root)
+        if args.answer:
+            import os as _os2
+            if not _os2.path.exists(args.answer):
+                raise SystemExit("no answer file at %s" % args.answer)
+            dest = _os2.path.join(root, "Autounattend.xml")
+            with open(args.answer, "rb") as _src, open(dest, "wb") as _dst:
+                _dst.write(_src.read())
+            print("  embedded Autounattend.xml at the medium root (%d bytes)" % _os2.path.getsize(dest))
         rebuild(root, args.out, got)
         verify(args.out)
         print("  done")

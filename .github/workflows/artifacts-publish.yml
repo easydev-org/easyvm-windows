@@ -275,9 +275,25 @@ jobs:
           # THE TOOL LEAVES THE ORIGINAL ALONE AND WRITES A SIBLING, so a failure here cannot destroy
           # the download that took ten minutes.
           out="${src%.iso}-noanykey.iso"
+          # = SERVER 2025 EMBEDS ITS ANSWER AT THE MEDIUM ROOT ==========================
+          #
+          # MEASURED: Server WinPE does NOT scan the separate answer CD (it sat on the language page -
+          # installs 48273820149, 48276906273), while the client media find the same answer off a USB
+          # CD. `\Autounattend.xml` at the INSTALLATION MEDIUM ROOT is read by every Setup, so for
+          # server it is rendered here (deterministic: the image name + no key, no medium read) and
+          # laid at the root by strip-anykey. tiny11/tiny11core do not take this branch.
+          ans_args=""
+          if [ "${{ matrix.artifact.tag }}" = "iso-server2025" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/build-answer.py" \
+              --profile server2025-core \
+              --want "Windows Server 2025 SERVERDATACENTERCORE" \
+              --template "$GITHUB_WORKSPACE/11/answer/Autounattend.xml" \
+              --xml-only --out "$GITHUB_WORKSPACE/work/answer-root.xml"
+            ans_args="--answer $GITHUB_WORKSPACE/work/answer-root.xml"
+          fi
           # THE TOOL COPIES A NON-INSTALLATION MEDIUM THROUGH UNCHANGED, so `$out` exists either way
           # and this step always publishes exactly one file under the one name it printed.
-          python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out"
+          python3 "$GITHUB_WORKSPACE/scripts/strip-anykey.py" --iso "$src" --out "$out" $ans_args
           # THE RESULT IS READ BACK, NOT ASSUMED. The tool already refuses a rebuild that lost a boot
           # entry; this repeats the check on the file that will actually be pushed, because a medium
           # that does not boot fails at the FIRST STAGE of a leg rather than here.

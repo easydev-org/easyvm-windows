@@ -656,6 +656,10 @@ def main():
     # and the only place that answer lives is this profile.
     #
     # EXIT 0 MEANS "THIS MEDIUM IS SUPPOSED TO HAVE NO SELECTOR", 1 MEANS "IT IS NOT".
+    ap.add_argument("--xml-only", action="store_true",
+                    help="render ONLY the Autounattend.xml to --out (no drivers, no ISO). Used by the "
+                         "Server 2025 medium, which embeds the answer at its ROOT instead of shipping "
+                         "a second answer CD (Server WinPE does not scan the separate CD).")
     ap.add_argument("--explain-selector", action="store_true",
                     help="print whether this profile's medium is single-image and exit 0 if so, "
                          "without building anything")
@@ -677,7 +681,8 @@ def main():
         single = bool(PROFILES[args.profile].get("single_image"))
         print("%s: single_image=%s" % (args.profile, single))
         raise SystemExit(0 if single else 1)
-    for required in ("template", "virtio_iso", "out"):
+    _need = ("template", "out") if args.xml_only else ("template", "virtio_iso", "out")
+    for required in _need:
         if getattr(args, required) is None:
             raise SystemExit("--%s is required unless --explain-selector is given"
                              % required.replace("_", "-"))
@@ -736,6 +741,15 @@ def main():
         selection = "name %r" % want
 
     print("  profile %s: %s, %s" % (args.profile, profile["key"], selection))
+    if args.xml_only:
+        if not args.template or not args.out:
+            raise SystemExit("--xml-only needs --template and --out")
+        with open(args.template, encoding="utf-8") as f:
+            text = substitute(f.read(), values)
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(text.replace("\r\n", "\n"))
+        print("  wrote %s (%d bytes)" % (args.out, os.path.getsize(args.out)))
+        return
     build(args.template, args.virtio_iso, args.out, args.label, values,
           profile.get("drivers", DRIVER_VERSIONS))
 
