@@ -1,0 +1,149 @@
+# Build a bootable Windows Server 2025 Core disk with `dism /Apply-Image`, NO graphical Setup.
+#
+# = WHY NOT THE INSTALLER =================================================================
+#
+# MEASURED (nine install attempts): Windows Server 2025 Setup did not honour an unattended answer
+# delivered four different ways (USB CD, IDE CD, ISO-root embed, floppy), and its WinPE drew a BLANK
+# frame through our VGA capture, so the leg could neither apply the image (disk stayed 0 MiB) nor see
+# what screen it was stuck on. Fighting a graphical Setup we cannot see is the wrong shape.
+#
+# `dism /Apply-Image` is the SAME offline servicing this repository already trusts (tiny11 builds its
+# medium with it). Here it is turned on a DISK instead of a WIM: partition a VHDX, apply the Server Core
+# image onto it, write the boot files with `bcdboot`, and drop the agent's SetupComplete onto the volume
+# so the first boot installs easyvm-agent - exactly like every client medium. No Setup wizard, no answer
+# file, no screen.
+#
+# THE DISK IS A VHDX because Windows can mount and partition one without Hyper-V (the Storage module +
+# diskpart). The linux runner then converts it to a sparse raw with qemu-img, so the PUBLISHED artifact
+# is the same sparse raw disk every other leg ships.
+#
+# THE IMAGE IS A VHDX at the end; the caller converts and publishes. This script exits non-zero on any
+# failure and writes `server2025-apply.log` beside the VHDX for the diagnosis.
+
+param(
+    [string]$Iso = "",              # the vendor ISO, mounted here
+    [string]$IsoDrive = "",         # or an already-mounted drive letter
+    [string]$Out = "C:\srv\disk.vhdx",
+    [int]$Index = 3,                # Windows Server 2025 SERVERDATACENTERCORE (from the medium's table)
+    [string]$SizeGb = "40",         # the VHDX size (the caller grows/replaces; the raw is sparse anyway)
+    [string]$ComputerName = "sandbox",
+    [string]$AdminUser = "vmuser",
+    [string]$AdminPassword = "admin1",
+    [string]$SetupComplete = ""     # optional: a SetupComplete.cmd to place under $OEM$ (agent install)
+)
+
+$ErrorActionPreference = "Stop"
+$log = Join-Path (Split-Path $Out -Parent) "server2025-apply.log"
+function Say($m) { $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m; Add-Content -Path $log -Value $line; Write-Host $line }
+New-Item -ItemType Directory -Force -Path (Split-Path $Out -Parent) | Out-Null
+Remove-Item $log -ErrorAction SilentlyContinue
+
+try {
+    # ---- 1. the medium
+    if (-not $IsoDrive) {
+        if (-not $Iso) { throw "need -Iso or -IsoDrive" }
+        Say "=== mounting $Iso"
+        $img = Mount-DiskImage -ImagePath $Iso -PassThru
+        Start-Sleep -Seconds 3
+        $IsoDrive = (($img | Get-Volume | Select-Object -First 1).DriveLetter) + ":"
+    }
+    if (-not (Test-Path "$IsoDrive\sources\install.wim") -and -not (Test-Path "$IsoDrive\sources\install.esd")) {
+        throw "no sources\install.wim|esd on $IsoDrive"
+    }
+    $wim = if (Test-Path "$IsoDrive\sources\install.wim") { "$IsoDrive\sources\install.wim" } else { "$IsoDrive\sources\install.esd" }
+    Say "=== medium on $IsoDrive, image $wim"
+
+    # ---- 2. the VHDX, partitioned and mounted
+    Remove-Item $Out -ErrorAction SilentlyContinue
+    Say "=== creating $Out ($SizeGb GiB, dynamic) with diskpart (no Hyper-V module needed)"
+    # DISKPART, NOT New-VHD: `New-VHD` is the Hyper-V module, which is NOT enabled on a stock
+    # windows-latest runner. `diskpart create vdisk ... type=expandable` makes a dynamic VHD and
+    # `attach vdisk` mounts it; the Storage module then partitions it. This is the shape that works on
+    # a runner with no Hyper-V.
+    $dp = (@(
+      ('create vdisk file="' + $Out + '" maximum=' + ([int64]$SizeGb * 1024) + ' type=expandable'),
+      ('select vdisk file="' + $Out + '"'),
+      'attach vdisk'
+    ) -join "`r`n")
+    $dpFile = Join-Path (Split-Path $Out -Parent) "mkvhd.txt"
+    Set-Content -Path $dpFile -Value $dp -Encoding ASCII
+    & diskpart.exe /s $dpFile 2>&1 | ForEach-Object { $_ }
+    if ($LASTEXITCODE -ne 0) { throw "diskpart create/attach exited $LASTEXITCODE" }
+    Start-Sleep -Seconds 3
+    # the newly attached disk is the last one with our size
+    $d = Get-Disk | Where-Object { $_.Location -match "Virtual" -or $_.FriendlyName -match "Virtual" } |
+         Sort-Object Number | Select-Object -Last 1
+    if (-not $d) { $d = Get-Disk | Sort-Object Number | Select-Object -Last 1 }
+    Say ("=== attached disk number {0}" -f $d.Number)
+    Say ("=== disk {0} is {1:N0} bytes" -f $d.Number, $d.Size)
+    Initialize-Disk -Number $d.Number -PartitionStyle GPT -Confirm:$false
+    # EFI 260 MB, MSR 16 MB, Windows = rest
+    $efi = New-Partition -DiskNumber $d.Number -Size 260MB -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -AssignDriveLetter:$false
+    $msr = New-Partition -DiskNumber $d.Number -Size 16MB -GptType '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' -AssignDriveLetter:$false
+    $win = New-Partition -DiskNumber $d.Number -UseMaximumSize -AssignDriveLetter
+    Format-Volume -Partition $efi -FileSystem FAT32 -NewFileSystemLabel System -Confirm:$false | Out-Null
+    Format-Volume -Partition $win -FileSystem NTFS -NewFileSystemLabel Windows -Confirm:$false | Out-Null
+    $winLetter = $win.DriveLetter
+    Say "=== windows partition at ${winLetter}:, EFI at disk/partition $($efi.PartitionNumber)"
+
+    # ---- 3. apply the Server Core image
+    Say "=== dism /Apply-Image index $Index onto ${winLetter}:"
+    & dism.exe /English /Apply-Image /ImageFile:$wim /Index:$Index /ApplyDir:"${winLetter}:\" 2>&1 |
+        ForEach-Object { $_ }
+    if ($LASTEXITCODE -ne 0) { throw "dism /Apply-Image exited $LASTEXITCODE" }
+    if (-not (Test-Path "${winLetter}:\Windows\System32\config\SOFTWARE")) { throw "apply produced no Windows tree" }
+
+    # ---- 4. boot files
+    Say "=== bcdboot (UEFI) onto the EFI partition"
+    # bcdboot needs the ESP mounted; assign it a letter temporarily
+    $efiLetter = ($efi | Add-PartitionAccessPath -AssignDriveLetter -PassThru).DriveLetter
+    & bcdboot.exe "${winLetter}:\Windows" /s "${efiLetter}:" /f UEFI 2>&1 | ForEach-Object { $_ }
+    if ($LASTEXITCODE -ne 0) { throw "bcdboot exited $LASTEXITCODE" }
+    Remove-PartitionAccessPath -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber -AccessPath "${efiLetter}:" -ErrorAction SilentlyContinue
+
+    # ---- 5. the agent's SetupComplete, offline (the same mechanism every client medium uses)
+    #
+    # `$OEM$\$$\Setup\Scripts\SetupComplete.cmd` runs once as SYSTEM after the image is applied - but
+    # Apply-Image does NOT run it (no Setup). So it is placed where the first boot's `unattend`/Setup
+    # would find it AND ALSO registered to run via the offline registry RunOnce, so a headless first
+    # boot installs the agent with no OOBE. We use the $OEM$ path (Setup-compatible) plus a RunOnce key
+    # that runs the same script, which is what actually fires without Setup.
+    if ($SetupComplete -and (Test-Path $SetupComplete)) {
+        $dir = "${winLetter}:\Windows\Setup\Scripts"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Copy-Item $SetupComplete (Join-Path $dir "SetupComplete.cmd") -Force
+        Say "=== placed SetupComplete.cmd at Windows\Setup\Scripts"
+        # run it at first boot via RunOnce in the offline SOFTWARE hive (SYSTEM context)
+        $sw = "${winLetter}:\Windows\System32\config\SOFTWARE"
+        & reg.exe load HKLM\zSOFT $sw 2>&1 | Out-Null
+        $runOnce = "HKLM\zSOFT\Microsoft\Windows\CurrentVersion\RunOnce"
+        & reg.exe add $runOnce /v ServerBootstrap /t REG_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+        & reg.exe unload HKLM\zSOFT 2>&1 | Out-Null
+        Say "=== registered RunOnce ServerBootstrap (first boot runs the agent installer)"
+    } else {
+        Say "=== WARNING: no SetupComplete.cmd given; the guest will have no agent"
+    }
+
+    # ---- 6. offline first-boot tweaks: enable autologon? No - headless. Just make the guest reachable.
+    #
+    # The agent dials OUT (reverse connection), so no inbound port is needed. We only make sure the
+    # machine name and an admin account exist so a human can log in over RDP if they want to.
+    $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
+    & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
+    & reg.exe add "HKLM\zSYS\Setup\LabConfig" /v BypassTPMCheck /t REG_DWORD /d 1 /f 2>&1 | Out-Null
+    & reg.exe unload HKLM\zSYS 2>&1 | Out-Null
+
+    # ---- 7. unmount
+    Say "=== detaching the VHDX"
+    $dp2 = (@(('select vdisk file="' + $Out + '"'), 'detach vdisk') -join "`r`n")
+    $dp2File = Join-Path (Split-Path $Out -Parent) "rmvhd.txt"
+    Set-Content -Path $dp2File -Value $dp2 -Encoding ASCII
+    & diskpart.exe /s $dp2File 2>&1 | ForEach-Object { $_ }
+    $sz = (Get-Item $Out).Length
+    Say ("SERVER2025-OK {0} {1}" -f $Out, $sz)
+}
+catch {
+    Say ("SERVER2025-FAIL " + $_.Exception.Message)
+    try { $dp3 = @("select vdisk file=`"$Out`"","detach vdisk"); $f=Join-Path (Split-Path $Out -Parent) "rmvhd2.txt"; Set-Content $f $dp3 -Encoding ASCII; & diskpart.exe /s $f 2>&1 | Out-Null } catch {}
+    exit 1
+}

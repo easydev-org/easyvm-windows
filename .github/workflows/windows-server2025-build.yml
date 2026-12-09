@@ -1,0 +1,149 @@
+name: windows-server2025-build
+
+# WINDOWS SERVER 2025 STANDARD/DATACENTER CORE — built by `dism /Apply-Image`, NOT the graphical Setup.
+#
+# = WHY APPLY-IMAGE AND NOT THE INSTALLER ==============================================
+#
+# MEASURED (nine install attempts on windows/ubuntu runners): Windows Server 2025 Setup did not honour
+# an unattended answer delivered four ways (USB CD, IDE CD, ISO-root embed, a FAT floppy), and its WinPE
+# drew a BLANK frame through our VGA capture - the leg could neither apply the image (disk stayed 0 MiB)
+# nor see the screen it was stuck on. A graphical Setup we cannot see is the wrong tool.
+#
+# `dism /Apply-Image` is the offline servicing this repository already trusts (tiny11). Applied to a
+# VHDX: partition GPT (EFI/MSR/NTFS), apply the Server Core image onto the Windows volume, `bcdboot` the
+# EFI boot files, and place the agent's SetupComplete.cmd + a first-boot RunOnce so easyvm-agent installs
+# with no OOBE. The linux job below converts the VHDX to the SPARSE RAW every other leg publishes.
+#
+# = THE TWO JOBS =======================================================================
+#
+#   build    windows-latest: mount the vendor ISO, build the VHDX, upload it as an artifact
+#   publish  ubuntu-latest:  qemu-img convert the VHDX -> sparse raw `windows-server2025`, push it
+#
+# THE DISK IS NOT BOOTED HERE. tiny11's `windows-tiny11` proved the DISM+SetupComplete boot path; this
+# reuses it. A separate `windows-server2025-smoke` (stage-python + smoke-qga) can boot-check it later.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr repository that holds the medium and receives the disk"
+        default: "easydev-org/easyvm-windows"
+      source_tag:
+        description: "the VENDOR Server 2025 medium"
+        default: "iso-server2025"
+      index:
+        description: "the image index to apply (3 = Server 2025 SERVERDATACENTERCORE)"
+        default: "3"
+
+concurrency:
+  group: windows-server2025-build
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pull the VENDOR medium (bare ISO) from ghcr
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          cd "$GITHUB_WORKSPACE/work"
+          set +e
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" "${{ inputs.source_tag }}" windows.iso
+          echo "pull exited $? (size decides)"
+          set -e
+          ls -l windows.iso
+          sz=$(stat -c %s windows.iso)
+          [ "$sz" -gt $((2*1024*1024*1024)) ] || { echo "::error::windows.iso is only $sz bytes"; exit 1; }
+
+      - name: write the agent's SetupComplete.cmd
+        shell: bash
+        run: python3 scripts/emit-setup-complete.py "$GITHUB_WORKSPACE/work/SetupComplete.cmd"
+
+      - name: build the disk with dism /Apply-Image (no Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-PSDrive C | ForEach-Object { "C: free {0:N1} GiB" -f ($_.Free/1GB) }
+          # the VHDX + the mount need room; D: (workspace volume) has the space on this runner
+          $scratch = Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'srv'
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $iso = Join-Path $env:GITHUB_WORKSPACE 'work\windows.iso'
+          $sc  = Join-Path $env:GITHUB_WORKSPACE 'work\SetupComplete.cmd'
+          $out = Join-Path $scratch 'server2025.vhdx'
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\server2025\steps\build-disk.ps1" `
+              -Iso $iso -Out $out -Index ${{ inputs.index }} -SizeGb 40 `
+              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc
+          if ($LASTEXITCODE -ne 0) { throw "build-disk.ps1 exited $LASTEXITCODE" }
+          "=== VHDX: {0:N2} GiB" -f ((Get-Item $out).Length/1GB)
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'server2025.vhdx'
+          Copy-Item $out $dest -Force
+          "=== copied to $dest"
+
+      - name: upload the VHDX
+        uses: actions/upload-artifact@v4
+        with:
+          name: server2025-vhdx
+          path: ${{ github.workspace }}/server2025.vhdx
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: the converter
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils
+      - name: download the VHDX
+        uses: actions/download-artifact@v4
+        with:
+          name: server2025-vhdx
+          path: "${{ github.workspace }}/disk"
+      - name: convert to a SPARSE RAW (what every other leg publishes)
+        run: |
+          set -eu
+          cd "$GITHUB_WORKSPACE/disk"
+          ls -l
+          qemu-img info server2025.vhdx
+          # sparse raw: qemu-img writes holes for unallocated clusters, so a 40 GiB disk is only as big
+          # as its written blocks (the publish step checks `du`, not `stat`).
+          qemu-img convert -f vhdx -O raw -S 4k server2025.vhdx "$GITHUB_WORKSPACE/windows-server2025.raw"
+          ls -l "$GITHUB_WORKSPACE/windows-server2025.raw"
+          du -h "$GITHUB_WORKSPACE/windows-server2025.raw"
+          sz=$(stat -c %s "$GITHUB_WORKSPACE/windows-server2025.raw")
+          alloc=$(du -B1 "$GITHUB_WORKSPACE/windows-server2025.raw" | cut -f1)
+          echo "allocated: $((alloc >> 20)) MiB of $((sz >> 20)) MiB apparent"
+          [ "$alloc" -ge $((1024*1024*1024)) ] || { echo "::error::the raw allocates < 1 GiB - nothing was written"; exit 1; }
+      - name: publish the disk
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          token: ${{ github.token }}
+          repository: ${{ inputs.disks_repository }}
+          tag: windows-server2025
+          path: "${{ github.workspace }}/windows-server2025.raw"
+          compress: zstd
