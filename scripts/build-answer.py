@@ -152,6 +152,26 @@ PROFILES = {
         "single_image": True,
         "drivers": ["w11", "w10", "2k19"],
     },
+    # = WINDOWS SERVER 2025, STANDARD CORE (HEADLESS) ====================================
+    #
+    # The Evaluation ISO (26100.32230 SERVER_EVAL_x64FRE_en-us) carries FOUR images:
+    #   Windows Server 2025 Standard               (Desktop Experience)
+    #   Windows Server 2025 Standard Core          (no GUI)
+    #   Windows Server 2025 Datacenter             (Desktop Experience)
+    #   Windows Server 2025 Datacenter Core        (no GUI)
+    # "Headless" is the CORE image: no Explorer/shell. We select it BY NAME (Server media answer to
+    # /IMAGE/NAME, not INDEX - a number is not stable here), and it needs NO product key (evaluation
+    # media) and NO TPM/Secure-Boot bypass (Server checks neither). Server Core does not draw the
+    # client OOBE panes; the template's SkipMachineOOBE/SkipUserOOBE make the remaining ones run
+    # silently, and the specialize pass sets the admin account, RDP and the serial console.
+    "server2025-core": {
+        "key": "",
+        "want": "Windows Server 2025 Standard Core",
+        "arch": "amd64",
+        "labconfig": False,
+        "select": "name",
+        "drivers": ["2k25", "2k22", "2k19"],
+    },
     "win11iot-ltsc": {
         # THE **IoT** LTSC KEY, WHICH IS NOT THE LTSC KEY, AND THE DIFFERENCE COST A RUN.
         #

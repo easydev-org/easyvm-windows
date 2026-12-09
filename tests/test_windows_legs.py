@@ -21,7 +21,13 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 
 # EVERY LEG WITH A PYTHON INSTALL. A new one is added here when it is written, so a test that says
 # "all legs" cannot silently mean "the ones I remembered".
-LEGS = ("11", "10", "ltsc")
+# LEGS with a page-by-page picture walkthrough (a desktop). The arrival test is pictures of the
+# LOGIN tile and the DESKTOP, so a headless leg has none.
+PICTURE_LEGS = ("11", "10", "ltsc")
+# EVERY Windows leg, including the headless Server Core one: the non-picture invariants (a defined
+# async run(), no swallowed StepTimeout, the bounded key helper, a raw disk, no undefined names)
+# apply to it too, and it must not lose them by being left out.
+LEGS = PICTURE_LEGS + ("server2025",)
 
 
 def _module(leg: str):
@@ -98,7 +104,7 @@ def test_no_leg_swallows_a_step_timeout() -> None:
 def test_every_leg_has_a_reference_directory_with_pictures() -> None:
     """A PICTURE TEST NEEDS A PICTURE, AND IT MUST BE BESIDE THE SCRIPT."""
     missing = []
-    for leg in LEGS:
+    for leg in PICTURE_LEGS:
         ref = HERE / leg / "steps/reference"
         if not ref.is_dir():
             missing.append("%s: no steps/reference/" % leg)
@@ -124,7 +130,7 @@ def test_no_page_picture_is_confusable_with_another() -> None:
     from easyvm import Frame
 
     problems = []
-    for leg in LEGS:
+    for leg in PICTURE_LEGS:
         ref = HERE / leg / "steps/reference"
         pics = {}
         for p in sorted(ref.glob("page-*.png")):

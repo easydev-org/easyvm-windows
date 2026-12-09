@@ -77,6 +77,12 @@ jobs:
           # requests that page made, every time, so the URL is minted in the job that uses it.
           - { tag: "iso-windows-10",         group: "windows", resolve: "win10", sha: "", size: "6140975104" }
           - { tag: "iso-win11iot-ltsc", group: "windows", url: "https://go.microsoft.com/fwlink/?linkid=2270353&clcid=0x409&culture=en-us&country=us", sha: "", size: "5060020224" }
+          # WINDOWS SERVER 2025 EVALUATION (English x64). A `resolve:` row because the fwlink's
+          # filename changes with each refresh (26100.32230..._SERVER_EVAL_x64FRE_en-us.iso today), so
+          # neither the digest nor a stable URL can be pinned - `scripts/fetch-windows-iso.py server2025`
+          # mints the link from the Evaluation Center page in the job that downloads it, exactly like
+          # win10. The size is the measured Content-Length (8,152,356,864).
+          - { tag: "iso-server2025", group: "windows", resolve: "server2025", sha: "", size: "8152356864" }
     # NO `if:` HERE, AND THAT IS NOT AN OVERSIGHT: A JOB-LEVEL `if:` CANNOT SEE `matrix`.
     #
     # GitHub evaluates a job's `if:` before the matrix is expanded, so `matrix.artifact.tag` is empty
@@ -160,7 +166,7 @@ jobs:
             exit 0
           fi
           case "$RESOLVE" in
-            win10|win11|win11iot-ltsc) ;;
+            win10|win11|win11iot-ltsc|server2025) ;;
             *) echo "::error::$RESOLVE is not a name fetch-windows-iso.py knows"; exit 1 ;;
           esac
           # THE ARCH IS x64 FOR EVERY ROW THIS REPOSITORY PUBLISHES. An ARM64 medium is a second
@@ -418,6 +424,7 @@ jobs:
           - { family: "win11",         tag: "answer-windows-11",         medium: "iso-windows-11" }
           - { family: "win10",         tag: "answer-windows-10",             medium: "iso-windows-10" }
           - { family: "win11iot-ltsc", tag: "answer-win11iot-ltsc",     medium: "iso-win11iot-ltsc" }
+          - { family: "server2025-core", tag: "answer-server2025-core", medium: "iso-server2025" }
     steps:
       - uses: actions/checkout@v4
 

@@ -72,6 +72,14 @@ EVAL_CENTER = {
         "x64": "CLIENT_IOT_LTSC_EVAL_x64",
         "arm64": "CLIENT_IOT_LTSC_EVAL_A64",
     },
+    # WINDOWS SERVER 2025 EVALUATION. The English x64 ISO filename is
+    #   26100.32230..._SERVER_EVAL_x64FRE_en-us.iso
+    # so the identifying substring is `SERVER_EVAL_x64`. One ISO carries both Standard and Datacenter,
+    # each in a Core (no GUI) and a Desktop Experience image - the answer file selects which by NAME.
+    "server2025": {
+        "page": "windows-server-2025",
+        "x64": "SERVER_EVAL_x64",
+    },
 }
 
 AGENT = (
