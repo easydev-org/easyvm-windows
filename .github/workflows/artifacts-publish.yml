@@ -289,7 +289,6 @@ jobs:
           echo "path=$src" >> "$GITHUB_OUTPUT"
 
       - name: pack into a tar
-        if: steps.wanted.outputs.wanted == 'yes'
         # EVERY PUBLISHED ASSET IS ONE TAR, AND THIS IS WHERE THAT STARTS.
         #
         # A LEG HAS ONE WAY TO PREPARE ITS WORK DIRECTORY: pull the named artifact, unpack it, delete
@@ -310,6 +309,21 @@ jobs:
           # it, and `fetch` is only the fallback for rows the no-prompt step does not touch.
           src="${{ steps.noanykey.outputs.path }}"
           [ -n "$src" ] || src="${{ steps.fetch.outputs.path }}"
+          # = SERVER 2025 IS PUBLISHED AS A BARE ISO, NOT A TAR ==========================
+          #
+          # MEASURED: the install leg pulls `iso-server2025` straight to `windows.iso` and hands it to
+          # qemu; a tar there has a TAR HEADER as its first sector, and the firmware answers
+          # "failed to load Boot0004 UEFI QEMU DVD-ROM ...: Not Found". The CLIENT media reach a leg as
+          # bare ISOs (CD001 at sector 16); server must too. It is also the row whose no-prompt step is
+          # skipped (its own EFI boot is valid and `answer_the_firmware` presses its key prompt), so
+          # here it is given the .iso name and published directly.
+          if [ "${{ matrix.artifact.tag }}" = "iso-server2025" ]; then
+            out="${src}.iso"
+            mv -f "$src" "$out"
+            echo "bare ISO (no tar): $out"
+            echo "path=$out" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           dir=$(dirname "$src")
           base=$(basename "$src")
           case "$base" in
