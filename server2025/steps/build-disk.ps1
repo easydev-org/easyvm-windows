@@ -228,10 +228,45 @@ try {
         Say "=== WARNING: no SetupComplete.cmd given; the guest will have no agent"
     }
 
-    # ---- 6. offline first-boot tweaks: enable autologon? No - headless. Just make the guest reachable.
+    # = A FIRST-BOOT `unattend.xml` AT C:\Windows\Panther: THE SUPPORTED APPLIED-IMAGE HOOK ====
     #
-    # The agent dials OUT (reverse connection), so no inbound port is needed. We only make sure the
-    # machine name and an admin account exist so a human can log in over RDP if they want to.
+    # MEASURED (smoke 48352007531's SAC console): the APPLIED image boots to a full Windows Server
+    # Datacenter Core (SAC + CMD came up) - so the disk is good; only the agent never installed, because
+    # NOBODY LOGGED IN and neither the boot service nor RunOnce fired the script. The supported way to
+    # run something once at first boot of a dism-applied image is an `unattend.xml` in
+    # `Windows\Panther`: Windows processes THAT file's oobeSystem on first boot (it is how Microsoft's
+    # own tools finalise an applied image), so a local admin account + AutoLogon + a FirstLogonCommand
+    # that runs SetupComplete.cmd all fire with no human.
+    $panther = "${winLetter}:\Windows\Panther"
+    New-Item -ItemType Directory -Force -Path $panther | Out-Null
+    $cn = $ComputerName; $au = $AdminUser; $ap = $AdminPassword
+    $unattend = @(
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<unattend xmlns="urn:schemas-microsoft-com:unattend">',
+      ' <settings pass="oobeSystem">',
+      '  <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">',
+      ("   <ComputerName>" + $cn + "</ComputerName>"),
+      '   <UserAccounts><LocalAccounts><LocalAccount wcm:action="add">',
+      ("    <Name>" + $au + "</Name><DisplayName>" + $au + "</DisplayName><Group>Administrators</Group>"),
+      ("    <Password><Value>" + $ap + "</Value><PlainText>true</PlainText></Password>"),
+      '   </LocalAccount></LocalAccounts></UserAccounts>',
+      '   <AutoLogon>',
+      ("    <Username>" + $au + "</Username><Password><Value>" + $ap + "</Value><PlainText>true</PlainText></Password>"),
+      '    <Enabled>true</Enabled><LogonCount>1</LogonCount>',
+      '   </AutoLogon>',
+      '   <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><NetworkLocation>Work</NetworkLocation><ProtectYourPC>3</ProtectYourPC><SkipMachineOOBE>true</SkipMachineOOBE><SkipUserOOBE>true</SkipUserOOBE></OOBE>',
+      '   <FirstLogonCommands>',
+      '    <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd</CommandLine><Description>install easyvm-agent</Description></SynchronousCommand>',
+      '   </FirstLogonCommands>',
+      '  </component>',
+      ' </settings>',
+      '</unattend>'
+    ) -join "`r`n"
+    Set-Content -Path (Join-Path $panther "unattend.xml") -Value $unattend -Encoding UTF8
+    Say "=== placed Panther\unattend.xml (admin $au + AutoLogon + FirstLogonCommand -> SetupComplete)"
+
+    # make the built-in Administrator enabled too, as a belt: an offline SAM F-bit clear is fiddly, so
+    # rely on the Panther account above; only the TPM lab key is set here.
     $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
     & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
     & reg.exe add "HKLM\zSYS\Setup\LabConfig" /v BypassTPMCheck /t REG_DWORD /d 1 /f 2>&1 | Out-Null
