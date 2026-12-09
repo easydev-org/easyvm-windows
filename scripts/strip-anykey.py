@@ -275,7 +275,11 @@ for %%d in (D E F G H I J K L M) do (
   )
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing -Uri '%BASE%/easyvm-agent-windows-amd64.exe' -OutFile '%DEST%\easyvm-agent.exe' -TimeoutSec 120; 'downloaded' } catch { 'download FAILED: ' + $_.Exception.Message }" >> "%LOG%" 2>&1
+REM = RETRY THE DOWNLOAD, BECAUSE IT RUNS AT BOOT BEFORE THE NETWORK MAY BE UP ==========
+REM MEASURED (server2025 smoke 48301554760): the boot-time bootstrap ran before the tap was usable, and
+REM a single try downloaded nothing. Twenty tries, 6 s apart, is ~2 minutes - enough for the network to
+REM come up, bounded so a guest that truly cannot reach the host still gives up and logs.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { Invoke-WebRequest -UseBasicParsing -Uri '%BASE%/easyvm-agent-windows-amd64.exe' -OutFile '%DEST%\easyvm-agent.exe' -TimeoutSec 60; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
 if exist "%DEST%\easyvm-agent.exe" (echo have-agent >> "%LOG%") else (echo no-agent >> "%LOG%")
 
 netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1

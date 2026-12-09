@@ -121,13 +121,32 @@ try {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         Copy-Item $SetupComplete (Join-Path $dir "SetupComplete.cmd") -Force
         Say "=== placed SetupComplete.cmd at Windows\Setup\Scripts"
-        # run it at first boot via RunOnce in the offline SOFTWARE hive (SYSTEM context)
+        # = RUN IT AT BOOT AS SYSTEM, WITH NO LOGON ======================================
+        #
+        # MEASURED (smoke 48301554760): a RunOnce under HKLM runs at a USER LOGON, and an
+        # Apply-Image disk has NO account and does NOT auto-logon - Server Core boots to a login
+        # prompt nobody answers, so SetupComplete never ran (no agent, no share log). The boot-time
+        # one-shot has to be a SYSTEM process that starts with the machine.
+        #
+        # THE HOOK IS A FAKE SERVICE whose ImagePath is `cmd.exe /c SetupComplete.cmd`. SCM starts it
+        # at boot as SYSTEM; cmd runs the installer and exits, and SCM logs "service failed" - harmless,
+        # because the COMMAND ran. It is IDEMPOTENT (download + task-create with /f), so running it on
+        # every boot is fine, and the AtStartup task it registers is what actually keeps the agent up.
+        $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
+        & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
+        $svc = "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap"
+        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+        & reg.exe add $svc /v Type /t REG_DWORD /d 16 /f 2>&1 | Out-Null          # own process
+        & reg.exe add $svc /v Start /t REG_DWORD /d 2 /f 2>&1 | Out-Null         # auto, at boot
+        & reg.exe add $svc /v ErrorControl /t REG_DWORD /d 0 /f 2>&1 | Out-Null  # ignore failure
+        & reg.exe add $svc /v ObjectName /t REG_SZ /d "LocalSystem" /f 2>&1 | Out-Null
+        # ALSO a RunOnce, for the case a human DOES log in (belt and suspenders)
         $sw = "${winLetter}:\Windows\System32\config\SOFTWARE"
         & reg.exe load HKLM\zSOFT $sw 2>&1 | Out-Null
-        $runOnce = "HKLM\zSOFT\Microsoft\Windows\CurrentVersion\RunOnce"
-        & reg.exe add $runOnce /v ServerBootstrap /t REG_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+        & reg.exe add "HKLM\zSOFT\Microsoft\Windows\CurrentVersion\RunOnce" /v ServerBootstrap /t REG_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
         & reg.exe unload HKLM\zSOFT 2>&1 | Out-Null
-        Say "=== registered RunOnce ServerBootstrap (first boot runs the agent installer)"
+        & reg.exe unload HKLM\zSYS 2>&1 | Out-Null
+        Say "=== registered the boot-time EasyVMBootstrap service + RunOnce (agent installs at boot, no logon)"
     } else {
         Say "=== WARNING: no SetupComplete.cmd given; the guest will have no agent"
     }
