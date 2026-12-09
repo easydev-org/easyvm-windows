@@ -128,14 +128,18 @@ try {
         # prompt nobody answers, so SetupComplete never ran (no agent, no share log). The boot-time
         # one-shot has to be a SYSTEM process that starts with the machine.
         #
-        # THE HOOK IS A FAKE SERVICE whose ImagePath is `cmd.exe /c SetupComplete.cmd`. SCM starts it
-        # at boot as SYSTEM; cmd runs the installer and exits, and SCM logs "service failed" - harmless,
-        # because the COMMAND ran. It is IDEMPOTENT (download + task-create with /f), so running it on
-        # every boot is fine, and the AtStartup task it registers is what actually keeps the agent up.
+        # THE HOOK IS A FAKE SERVICE, BUT ITS ImagePath RETURNS AT ONCE AND DETACHES THE WORK.
+        #
+        # MEASURED (smoke 48314970208, and the build's own verify): the files and the SERVICE WERE on
+        # disk, yet the agent never came up and no log appeared. The cause is SCM's ~30 s START TIMEOUT:
+        # the ImagePath ran `SetupComplete.cmd` IN THE FOREGROUND, that script retries the download for
+        # up to ~2 minutes, and SCM killed the cmd at 30 s - before the script could finish or POST its
+        # log. So the service now STARTS INSTANTLY and detaches the real work with `start /b`, which SCM
+        # never waits on; the detached cmd still runs as SYSTEM (session 0) and is idempotent.
         $sy = "${winLetter}:\Windows\System32\config\SYSTEM"
         & reg.exe load HKLM\zSYS $sy 2>&1 | Out-Null
         $svc = "HKLM\zSYS\ControlSet001\Services\EasyVMBootstrap"
-        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
+        & reg.exe add $svc /v ImagePath /t REG_EXPAND_SZ /d "cmd.exe /c start \"\" /b cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd" /f 2>&1 | Out-Null
         & reg.exe add $svc /v Type /t REG_DWORD /d 16 /f 2>&1 | Out-Null          # own process
         & reg.exe add $svc /v Start /t REG_DWORD /d 2 /f 2>&1 | Out-Null         # auto, at boot
         & reg.exe add $svc /v ErrorControl /t REG_DWORD /d 0 /f 2>&1 | Out-Null  # ignore failure
