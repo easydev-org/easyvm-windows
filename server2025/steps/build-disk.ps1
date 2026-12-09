@@ -29,7 +29,8 @@ param(
     [string]$ComputerName = "sandbox",
     [string]$AdminUser = "vmuser",
     [string]$AdminPassword = "admin1",
-    [string]$SetupComplete = ""     # optional: a SetupComplete.cmd to place under $OEM$ (agent install)
+    [string]$SetupComplete = "",    # optional: a SetupComplete.cmd to place under $OEM$ (agent install)
+    [string]$Virtio = ""            # optional: the virtio-win ISO, to inject viostor/vioscsi/etc.
 )
 
 $ErrorActionPreference = "Stop"
@@ -92,6 +93,38 @@ try {
         ForEach-Object { $_ }
     if ($LASTEXITCODE -ne 0) { throw "dism /Apply-Image exited $LASTEXITCODE" }
     if (-not (Test-Path "${winLetter}:\Windows\System32\config\SOFTWARE")) { throw "apply produced no Windows tree" }
+
+    # = INJECT THE VIRTIO DRIVERS, OR THE DISK BOOTS INTO A FIRMWARE LOOP ===================
+    #
+    # MEASURED (smoke 48323698635): the disk's console.log was nothing but
+    #     BdsDxe: loading Boot0002 "UEFI Misc Device"  /  starting ...   (repeated forever)
+    # - the firmware started the virtio-blk disk and Windows IMMEDIATELY restarted, in an endless boot
+    # loop: the applied image has NO viostor, so Windows cannot see the disk it booted from and dies.
+    # `dism /Apply-Image` does not run Setup's driver injection; a Setup INSTALL (the client media) does,
+    # which is exactly why tiny11's disks boot and this raw one did not. So the drivers are added to the
+    # OFFLINE image here, the same way.
+    if ($Virtio -and (Test-Path $Virtio)) {
+        Say "=== mounting virtio-win to inject drivers"
+        $vimg = Mount-DiskImage -ImagePath $Virtio -PassThru
+        Start-Sleep -Seconds 2
+        $vdrive = (($vimg | Get-Volume | Select-Object -First 1).DriveLetter) + ":"
+        # the same five the client answer CD ships (build-answer.py DRIVERS); w11 tree is right for 26100
+        foreach ($d in @("viostor\w11\amd64", "vioscsi\w11\amd64", "NetKVM\w11\amd64",
+                         "Balloon\w11\amd64", "vioserial\w11\amd64")) {
+            $inf = Join-Path "$vdrive" "$d"
+            if (Test-Path (Join-Path $inf "*.inf")) {
+                Say "=== dism /Add-Driver $d"
+                & dism.exe /English /Image:"${winLetter}:\" /Add-Driver /Driver:$inf /Recurse 2>&1 |
+                    ForEach-Object { $_ }
+                if ($LASTEXITCODE -ne 0) { Say "  (driver $d exited $LASTEXITCODE - continuing)" }
+            } else {
+                Say "  (no $d on the virtio medium - skipped)"
+            }
+        }
+        Dismount-DiskImage -ImagePath $Virtio -ErrorAction SilentlyContinue
+    } else {
+        Say "=== WARNING: no -Virtio given; the disk will boot-loop (no viostor to see its own disk)"
+    }
 
     # ---- 4. boot files
     Say "=== bcdboot (UEFI) onto the EFI partition"

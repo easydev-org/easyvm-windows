@@ -72,6 +72,25 @@ jobs:
           sz=$(stat -c %s windows.iso)
           [ "$sz" -gt $((2*1024*1024*1024)) ] || { echo "::error::windows.iso is only $sz bytes"; exit 1; }
 
+      - name: pull the virtio-win driver medium (injected into the applied image)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd "$GITHUB_WORKSPACE/work"
+          set +e
+          sh "$GITHUB_WORKSPACE/.github/pull-artifact.sh" \
+            ghcr.io "${{ inputs.disks_repository }}" iso-virtio-win virtio.bin
+          echo "pull exited $? (size decides)"
+          set -e
+          before=$(mktemp); ls -1 . > "$before"
+          tar -xf virtio.bin 2>/dev/null || true
+          added=$(ls -1 | grep -vxF -f "$before" | head -2 || true)
+          rm -f "$before"
+          if [ -z "$added" ]; then mv virtio.bin virtio.iso; else mv "$added" virtio.iso; rm -f virtio.bin; fi
+          ls -l virtio.iso
+
       - name: write the agent's SetupComplete.cmd
         shell: bash
         run: python3 scripts/emit-setup-complete.py "$GITHUB_WORKSPACE/work/SetupComplete.cmd"
@@ -87,9 +106,10 @@ jobs:
           $iso = Join-Path $env:GITHUB_WORKSPACE 'work\windows.iso'
           $sc  = Join-Path $env:GITHUB_WORKSPACE 'work\SetupComplete.cmd'
           $out = Join-Path $scratch 'server2025.vhdx'
+          $virtio = Join-Path $env:GITHUB_WORKSPACE 'work\virtio.iso'
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\server2025\steps\build-disk.ps1" `
               -Iso $iso -Out $out -Index ${{ inputs.index }} -SizeGb 40 `
-              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc
+              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc -Virtio $virtio
           if ($LASTEXITCODE -ne 0) { throw "build-disk.ps1 exited $LASTEXITCODE" }
           "=== VHDX: {0:N2} GiB" -f ((Get-Item $out).Length/1GB)
           $dest = Join-Path $env:GITHUB_WORKSPACE 'server2025.vhdx'
