@@ -44,11 +44,29 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not disk.exists():
         raise SystemExit("no %s - the pull step must run first" % disk)
 
-    log_step("boot the published Server Core disk")
+    # = BOOT THE DISK ON SATA/AHCI, NOT virtio-blk =====================================
+    #
+    # MEASURED (smoke 48335250332): with the disk on virtio-blk, even after `dism /Add-Driver` of
+    # viostor the guest reached Windows Boot Manager and then went BLACK with no agent - the applied
+    # image cannot bring its storage driver up early enough (0x7B "inaccessible boot device") and a
+    # Server Core guest has no serial/BSOD text to prove it. SATA/AHCI uses the IN-BOX `storahci` the
+    # applied image already carries, so no injected storage driver has to load to boot; the disk is
+    # device-agnostic and only the MACHINE's controller changes. (The agent still needs NetKVM, which
+    # build-disk injected.)
+    base = install_args(str(disk))
+    args: list[str] = []
+    for a in base:
+        if a == "virtio-blk-pci,drive=target":
+            continue  # drop the virtio disk controller
+        args.append(a)
+        if a == "file=%s,if=none,format=raw,id=target" % disk:
+            # add an AHCI controller and put the target disk on it
+            args += ["-device", "ich9-ahci,id=sata",
+                     "-device", "ide-hd,drive=target,bus=sata.2"]
+    log_step("boot the published Server Core disk (SATA/AHCI, in-box storahci)")
     async with budget(BOOT_BUDGET, "the published disk") as step:
-        await vm.launch(disk=str(disk), args=install_args(str(disk)),
+        await vm.launch(disk=str(disk), args=args,
                         overlay=False, timeout_sec=BOOT_BUDGET, os="windows")
-        step.note("qemu answered")
     await walk.record(vm, work)
 
     try:
