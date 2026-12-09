@@ -95,8 +95,16 @@ try {
 
     # ---- 4. boot files
     Say "=== bcdboot (UEFI) onto the EFI partition"
-    # bcdboot needs the ESP mounted; assign it a letter temporarily
-    $efiLetter = ($efi | Add-PartitionAccessPath -AssignDriveLetter -PassThru).DriveLetter
+    # = THE ESP NEEDS A REAL DRIVE LETTER, AND `$efi.DriveLetter` WAS READ BEFORE IT HAD ONE ======
+    #
+    # MEASURED (build 48294332172): `bcdboot /s /f UEFI` exited 87 (invalid parameter) because
+    # `$efi.DriveLetter` was evaluated on the partition object BEFORE a letter was assigned, so `/s`
+    # received `:` with no letter. Assign the access path first, then READ the letter back with
+    # Get-Partition, then pass `"X:"`.
+    Add-PartitionAccessPath -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber -AssignDriveLetter -ErrorAction Stop
+    $efiLetter = (Get-Partition -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber).DriveLetter
+    if (-not $efiLetter) { throw "the EFI partition did not get a drive letter" }
+    Say ("=== EFI partition at ${efiLetter}:")
     & bcdboot.exe "${winLetter}:\Windows" /s "${efiLetter}:" /f UEFI 2>&1 | ForEach-Object { $_ }
     if ($LASTEXITCODE -ne 0) { throw "bcdboot exited $LASTEXITCODE" }
     Remove-PartitionAccessPath -DiskNumber $d.Number -PartitionNumber $efi.PartitionNumber -AccessPath "${efiLetter}:" -ErrorAction SilentlyContinue
