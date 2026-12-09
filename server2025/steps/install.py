@@ -71,6 +71,37 @@ BOOT_PROMPT_RATIO = _L.BOOT_PROMPT_RATIO
 looks_like = _L.looks_like
 
 
+async def press_firmware_key(step, vm) -> None:
+    """PRESS RETURN ON THE RAW SERVER MEDIUM'S `Press any key to boot from CD or DVD`.
+
+    = WHY THIS DIFFERS FROM THE CLIENT LEGS' HELPER =====================================
+
+    The client legs' `answer_the_firmware` deliberately does NOT press: their media are republished
+    no-prompt by `strip-anykey.py`, so the prompt never needs an answer. THE SERVER MEDIUM IS RAW (its
+    UEFI entry must stay the vendor's own), so it DOES show the prompt - MEASURED (install 48268546953):
+    the screen read `Press any key to boot from CD or DVD` and the client helper left it alone, the boot
+    fell through to `failed to start Boot0004 UEFI DVD`, and the leg went to PXE. So here the prompt is
+    ANSWERED: one Return when it appears (and only on a change), capped like the client helper.
+
+    THE CAP IS THE SAME LESSON: an uncapped press loop pressed Return 316 times in 13 minutes on a
+    stuck screen (MEASURED on run 46612869570). Six Returns is right for a two-or-three-boot install.
+    """
+    pressed = 0
+    last = None
+    while pressed < _L.ANSWER_MAX_RETURNS:
+        frame = await vm.screenshot()
+        if await asyncio.to_thread(_L.any_key_showing, frame):
+            if frame.png != last:
+                await vm.key("ret")
+                pressed += 1
+                step.note("pressed Return on the firmware's `Press any key` (%d/%d)"
+                          % (pressed, _L.ANSWER_MAX_RETURNS))
+                last = frame.png
+        else:
+            last = None
+        await asyncio.sleep(2 * _L.SETTLE_SCALE)
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
     iso = work / "windows.iso"
@@ -115,7 +146,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # to a client medium: Server's setup draws the same `Installing N%` page.
         log_step("2 - the image is applied (`Installing N%%`)")
         async with budget(INSTALL_BUDGET, "the install's progress page") as step:
-            answering = asyncio.create_task(answer_the_firmware(step, vm))
+            answering = asyncio.create_task(press_firmware_key(step, vm))
             try:
                 while True:
                     frame = await vm.screenshot()
