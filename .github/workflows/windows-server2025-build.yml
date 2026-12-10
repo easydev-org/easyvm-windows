@@ -34,10 +34,6 @@ on:
       index:
         description: "the image index to apply (3 = Server 2025 SERVERDATACENTERCORE)"
         default: "3"
-      trim:
-        description: "shrink the applied image (ResetBase + CompactOS) and publish as a -tiny tag"
-        type: boolean
-        default: false
 
 concurrency:
   group: windows-server2025-build
@@ -128,14 +124,10 @@ jobs:
           $sc  = Join-Path $env:GITHUB_WORKSPACE 'work\SetupComplete.cmd'
           $out = Join-Path $scratch 'server2025.vhdx'
           $virtio = Join-Path $env:GITHUB_WORKSPACE 'work\virtio.iso'
-          $bargs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',
-                     (Join-Path $env:GITHUB_WORKSPACE 'server2025\steps\build-disk.ps1'),
-                     '-Iso', $iso, '-Out', $out, '-Index', '${{ inputs.index }}', '-SizeGb', '40',
-                     '-ComputerName','sandbox','-AdminUser','vmuser','-AdminPassword','admin1',
-                     '-SetupComplete', $sc, '-Virtio', $virtio,
-                     '-AgentExe', (Join-Path $env:GITHUB_WORKSPACE 'work\agent.bin'))
-          if ('${{ inputs.trim }}' -eq 'true') { $bargs += '-Trim' }
-          & powershell @bargs
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\server2025\steps\build-disk.ps1" `
+              -Iso $iso -Out $out -Index ${{ inputs.index }} -SizeGb 40 `
+              -ComputerName sandbox -AdminUser vmuser -AdminPassword admin1 -SetupComplete $sc -Virtio $virtio `
+              -AgentExe (Join-Path $env:GITHUB_WORKSPACE 'work\agent.bin')
           if ($LASTEXITCODE -ne 0) { throw "build-disk.ps1 exited $LASTEXITCODE" }
           "=== VHDX: {0:N2} GiB" -f ((Get-Item $out).Length/1GB)
           $dest = Join-Path $env:GITHUB_WORKSPACE 'server2025.vhdx'
@@ -190,6 +182,6 @@ jobs:
         with:
           token: ${{ github.token }}
           repository: ${{ inputs.disks_repository }}
-          tag: ${{ inputs.trim && 'windows-server2025-tiny' || 'windows-server2025' }}
+          tag: windows-server2025
           path: "${{ github.workspace }}/windows-server2025.raw"
           compress: zstd
