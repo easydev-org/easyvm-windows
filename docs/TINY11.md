@@ -86,6 +86,15 @@ failure:
     set fixes it; the smoke then boots on SATA/AHCI (in-box `storahci`) so no injected storage driver
     must load early, which is the most robust shape.
 
+### Scope: the Server leg is UNTRIMMED, on purpose
+
+`windows-server2025` is the plain Datacenter Core image, `dism /Apply-Image`'d with the virtio drivers,
+the agent baked in as a boot service, and published. A "tiny server" variant (offline `ResetBase` +
+`CompactOS`) was tried and REMOVED: Server Core is already minimal, and because the published artifact is
+a zstd-compressed sparse raw, `ResetBase`/`CompactOS` changed the published size by ~10 MiB - they shrink
+runtime disk usage, not the compressed artifact. There is no trimmed server tag; Windows work stops at the
+verified untrimmed images below.
+
 ### Odd bugs met (each cost a build)
 
 diskpart instead of New-VHD (no Hyper-V); read the ESP's drive letter AFTER assigning it (bcdboot /s `:`
