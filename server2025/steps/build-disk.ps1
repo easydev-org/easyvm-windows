@@ -31,7 +31,8 @@ param(
     [string]$AdminPassword = "admin1",
     [string]$SetupComplete = "",    # optional: a SetupComplete.cmd to place under $OEM$ (agent install)
     [string]$Virtio = "",           # optional: the virtio-win ISO, to inject viostor/vioscsi/etc.
-    [string]$AgentExe = ""          # optional: easyvm-agent.exe, baked in and run as a boot SERVICE
+    [string]$AgentExe = "",         # optional: easyvm-agent.exe, baked in and run as a boot SERVICE
+    [switch]$Trim                   # shrink the applied image (ResetBase + CompactOS) - a "tiny server"
 )
 
 $ErrorActionPreference = "Stop"
@@ -129,6 +130,30 @@ try {
         Dismount-DiskImage -ImagePath $Virtio -ErrorAction SilentlyContinue
     } else {
         Say "=== WARNING: no -Virtio given; the disk will boot-loop (no viostor to see its own disk)"
+    }
+
+    # = TRIM: THE OFFLINE WAY TO A "TINY SERVER" ==========================================
+    #
+    # A Server Core image is already minimal (no shell), so the big, SAFE wins are on the COMPONENT
+    # STORE and the file compression, not on deleting features - deleting a package on an APPLIED image
+    # is exactly what broke the tiny11core installs (and Server has fewer removable ones anyway). So
+    # -Trim does the two things that shrink without removing anything bootable:
+    #
+    #   StartComponentCleanup /ResetBase   drop superseded component payloads from WinSxS
+    #   /Set-OSCompact:Enable              CompactOS - store system files compressed (reversible with
+    #                                      /Set-OSCompact:Disable)
+    #
+    # Both run against the OFFLINE volume with `dism /Image:`, which is the same offline servicing the
+    # rest of this script uses; neither can make the disk unbootable the way a package delete can.
+    if ($Trim) {
+        Say "=== trim: dism /Cleanup-Image /StartComponentCleanup /ResetBase (offline)"
+        & dism.exe /English /Image:"${winLetter}:\" /Cleanup-Image /StartComponentCleanup /ResetBase 2>&1 |
+            ForEach-Object { $_ }
+        if ($LASTEXITCODE -ne 0) { Say "  (ResetBase exited $LASTEXITCODE - continuing)" }
+        Say "=== trim: dism /Set-OSCompact:Enable (CompactOS, reversible)"
+        & dism.exe /English /Image:"${winLetter}:\" /Set-OSCompact:Enable 2>&1 | ForEach-Object { $_ }
+        if ($LASTEXITCODE -ne 0) { Say "  (Set-OSCompact exited $LASTEXITCODE - continuing)" }
+        Say "=== trimmed"
     }
 
     # ---- 4. boot files
