@@ -2,10 +2,9 @@ name: windows-ltsc-install-python
 
 # WINDOWS 11 IoT ENTERPRISE LTSC INSTALL AS A PYTHON WALKTHROUGH, the same shape as the twelve Linux legs.
 #
-# WHY A SECOND WORKFLOW RATHER THAN EDITING windows-11-install.yml: the two run the SAME guest from
-# DIFFERENT code for a while, so the walk keeps proving what it proved while the Python leg is
-# brought up beside it. When the Python leg has three consecutive passes it becomes the only one,
-# and this comment is the record of why both existed.
+# THIS IS THE ONLY INSTALL WORKFLOW FOR ITS FAMILY. It used to run beside a `.walk`-based one while the
+# Python leg was brought up; that leg passed and the `.walk` one is gone. The Python walkthrough is the
+# single path now.
 #
 # = THE THREE THINGS THAT DIFFER FROM A LINUX LEG ======================================
 #

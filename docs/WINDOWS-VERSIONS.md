@@ -4,8 +4,8 @@
 
 | family | architecture | ISO | walk directory | install workflow | published tag |
 |---|---|---|---|---|---|
-| `win11` | x64 | `Win11_25H2_English_x64_v2.iso` | `11/` | `windows-11-install.yml` | `windows-11` |
-| `win10` | x64 | `Win10_22H2_English_x64v1.iso` | `10/` | `windows-10-install.yml` | `windows-10` |
+| `win11` | x64 | `Win11_25H2_English_x64_v2.iso` | `11/` | `windows-11-install-python.yml` | `windows-11` |
+| `win10` | x64 | `Win10_22H2_English_x64v1.iso` | `10/` | `windows-10-install-python.yml` | `windows-10` |
 | `win11iot-ltsc` | x64 | `CLIENT_IOT_LTSC_EVAL_x64` | `ltsc/` | `windows-ltsc-install-python.yml` | `windows-ltsc` |
 
 **EVERY INSTALL IS ITS OWN WORKFLOW FILE, AND NONE OF THEM HAS A MATRIX.** A dispatch runs one family;
@@ -94,18 +94,17 @@ install, which is the exact failure the sequence exists to prevent. `sure` is th
 share, the region is the dialog's own text, and the action is gated on "a confirmation asking whether I
 am sure" rather than on one verb.
 
-## Why `smoke.walk` IS shared and `ssh.walk` is not
+## Why the smoke is shared, and why the reference pictures are per-family
 
-`smoke.walk` asks the console one question - `BdsDxe: starting` - and reads nothing from the picture, so
-it is identical for all three and is copied rather than parameterised.
+The smoke that proves a published disk's guest agent answers is `11/steps/smoke-qga.py` (and, for a
+headless Server Core disk, `server2025/steps/smoke-qga.py`): it asks the guest a command over the
+reverse agent channel and reads the answer, so it is identical for every family and is one file.
 
-`ssh.walk` compares the top 120 px against `reference/desktop.png`, and every family draws a different
-wallpaper and taskbar. So each directory needs its own, **taken from the first install that reaches a
-desktop** - which is what the install stage's own recording is for.
-
-All three now carry their own `reference/desktop.png`, each cut from the first install of that family
-that reached a desktop. A comparison against 11's picture would either fail on a correct desktop or be
-loosened until it could not fail, which is why they are not shared.
+The INSTALL legs (`10/11/ltsc/steps/install.py`) still compare the screen against per-family
+`steps/reference/page-*.png`, because each family draws a different login tile and wallpaper. Those
+pictures are **cut from that family's own first install that reached a desktop** (the install stage's
+recording), and are not shared: a comparison against 11's picture would either fail on a correct desktop
+or be loosened until it could not fail.
 
 ## Why Windows 10 is resolved at run time rather than pinned
 

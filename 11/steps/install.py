@@ -137,7 +137,7 @@ OOBE_STAGES = (
 
 
 def install_args(disk: str, iso: str, answer: str, virtio: str) -> list[str]:
-    """THE INSTALLER'S OWN DISK AND MEDIA, copied from `install.walk`'s `boot` step.
+    """THE INSTALLER'S OWN DISK AND MEDIA - what the install leg boots and hands to Setup.
 
     THREE CDs: the Windows medium, the ANSWER CD (which is what makes Setup ask nothing), and the
     virtio-win drivers CD.

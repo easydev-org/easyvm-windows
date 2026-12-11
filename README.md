@@ -5,9 +5,10 @@ Walkthroughs and CI for **Windows** guests, driven by
 
 ## What lives here
 
-`11/`, `10/`, `ltsc/` - one directory per Windows family, each holding the `.walk` files for
-`install`, `ssh`, `vm-configure` and `dev`, the PowerShell scripts those stages run inside the guest,
-and the reference images they compare against.
+`11/`, `10/`, `ltsc/` - one directory per Windows family. Each holds a Python walkthrough
+(`steps/install.py`) that drives the installer, the PowerShell scripts it runs inside the guest, and the
+reference images the client legs compare against. `tiny11/` and `server2025/` hold the image-surgery and
+the applied-image legs. There is no `.walk` DSL any more - a stage is Python.
 
 `docs/WINDOWS-VERSIONS.md` - which releases are supported, how each one's edition is selected, and why
 ARM64 is out of scope.
@@ -25,16 +26,18 @@ scripts/build-answer.sh <family> <iso> <virtio.iso> <out.iso>   # the two joined
 own tag, so a dispatch runs exactly one install and nothing else can affect it:
 
 ```sh
-gh workflow run windows-11-install.yml
-gh workflow run windows-10-install.yml
+gh workflow run windows-11-install-python.yml
+gh workflow run windows-10-install-python.yml
 gh workflow run windows-ltsc-install-python.yml
 ```
 
-| file | walk | publishes |
+| file | steps | publishes |
 |---|---|---|
-| `windows-11-install.yml` | `11/` | `windows-11` |
-| `windows-10-install.yml` | `10/` | `windows-10` |
+| `windows-11-install-python.yml` | `11/` | `windows-11` |
+| `windows-10-install-python.yml` | `10/` | `windows-10` |
 | `windows-ltsc-install-python.yml` | `ltsc/` | `windows-ltsc` |
+| `tiny11-build.yml` / `tiny11-install.yml` | `tiny11/` | `iso-tiny11(core)`, `windows-tiny11(core)` |
+| `windows-server2025-build.yml` / `windows-server2025-smoke.yml` | `server2025/` | `windows-server2025` |
 
 ## Every stage that boots a disk starts the SAME machine the installer did
 
@@ -47,9 +50,9 @@ MEASURED, one published `windows-11` disk, two stages:
 
 | stage | cpu / cores | the desktop check read |
 |---|---|---|
-| `install.walk`, "reboot into the installed system" | `Skylake-Client-v4` / 4 | `0.9949 similar` - desktop |
-| `ssh.walk`, "boot the disk" (before this fix) | qemu64 / 1 | **179 readings, all `0.0000`**, `Preparing Automatic Repair` at t=400s |
-| `ssh.walk`, same disk, after this fix | `Skylake-Client-v4` / 4 | reached step 12 of 29 in under fifteen minutes |
+| `install`, "reboot into the installed system" | `Skylake-Client-v4` / 4 | `0.9949 similar` - desktop |
+| `ssh`, "boot the disk" (before this fix) | qemu64 / 1 | **179 readings, all `0.0000`**, `Preparing Automatic Repair` at t=400s |
+| `ssh`, same disk, after this fix | `Skylake-Client-v4` / 4 | reached the shell in under fifteen minutes |
 
 Asking this image's own qemu what `qemu64` actually contains:
 
@@ -68,8 +71,8 @@ So every walk that boots a published Windows disk carries the installer's own li
 args [["-cpu", "Skylake-Client-v4"], ["-smp", "4"], ["-drive", "if=pflash", ...]]
 ```
 
-`install`, `smoke`, `ssh`, `vm-configure` and `dev` all declare it. **A new stage copies it from
-`install.walk` or it will appear to fail on a disk that is fine.**
+`install`, `smoke` and every later stage declare it. **A new stage copies the `-cpu`/`-smp`/`-m` lines
+from `11/steps/install.py`'s `install_args` or it will appear to fail on a disk that is fine.**
 
 ## What makes these guests different
 

@@ -25,11 +25,14 @@ name: tiny11-build
 # medium with `scripts/strip-anykey.py` - the same unpack/`$OEM$`/`genisoimage -udf` path that has
 # booted every Windows leg in this repository.
 #
-# = THE TWO STAGES ======================================================================
+# = THE FOUR JOBS ======================================================================
 #
-#   build    the walkthrough in `tiny11/steps/build.py`: boot the builder, run the surgery, take the
-#            WIM back, rebuild the medium, publish `iso-tiny11` (+ `iso-tiny11core` for core).
-#   answer   AFTER the medium exists: `build-answer.sh` for the `single_image` profile, because a
+#   fetch    (ubuntu) pull the VENDOR medium, verify it, hand it over as an artifact.
+#   medium   (windows-latest) run `tiny11/steps/build.ps1` - the offline DISM surgery - and upload the
+#            serviced install.wim. No guest VM: the surgery runs natively on the runner.
+#   iso      (ubuntu) rebuild the medium with `scripts/strip-anykey.py` and publish `iso-tiny11`
+#            (+ `iso-tiny11core` for core).
+#   answer   AFTER the medium exists: render the answer CD for the `single_image` profile, because a
 #            one-image WIM must install with NO <InstallFrom> selector - the `0x40031` the IoT LTSC
 #            medium paid for.
 #

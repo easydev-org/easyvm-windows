@@ -24,10 +24,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 # LEGS with a page-by-page picture walkthrough (a desktop). The arrival test is pictures of the
 # LOGIN tile and the DESKTOP, so a headless leg has none.
 PICTURE_LEGS = ("11", "10", "ltsc")
-# EVERY Windows leg, including the headless Server Core one: the non-picture invariants (a defined
-# async run(), no swallowed StepTimeout, the bounded key helper, a raw disk, no undefined names)
-# apply to it too, and it must not lose them by being left out.
-LEGS = PICTURE_LEGS + ("server2025",)
+# EVERY leg with an interactive, picture-driven `steps/install.py`. The headless Server Core leg has
+# no install.py at all: it is built with `dism /Apply-Image` and proven with `steps/smoke-qga.py`, so
+# the invariants below (which all read `install.py`) do not apply to it.
+LEGS = PICTURE_LEGS
 
 
 def _module(leg: str):

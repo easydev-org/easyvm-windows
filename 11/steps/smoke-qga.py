@@ -51,7 +51,7 @@ AGENT_BUDGET = 3 * 60
 
 
 def install_args(disk: str) -> list[str]:
-    """The same machine `smoke.walk` boots, so this measures the artifact and not itself."""
+    """The same machine the install leg boots, so this measures the artifact and not itself."""
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-cpu", "Skylake-Client-v4",
