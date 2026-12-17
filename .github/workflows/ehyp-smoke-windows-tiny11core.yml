@@ -1,0 +1,71 @@
+name: ehyp-smoke-windows-tiny11core
+
+# DOES THE PUBLISHED `windows-tiny11core` DISK START UNDER easy-hypervisor (ehyp), AND DOES ITS REVERSE AGENT
+# CONNECT BACK?
+#
+# THIS IS A SECOND, INDEPENDENT SMOKE BESIDE THE QEMU ONE. The stage-python smoke boots the disk with
+# qemu; this one boots the SAME published tag with easy-hypervisor — the standalone KVM VMM — using
+# the family's own recipe (OVMF 4M + BochsVBE std-VGA + PS/2 + 1 kHz timer tick for Windows), proves
+# a drawn desktop, and then waits for the disk's own `easyvm-agent -connect 172.30.0.1:47590` to
+# dial in and answer `/healthz`.
+#
+# IT PUBLISHES NOTHING. It reads the tag the install leg published, leaves the source untouched (a
+# fresh sparse raw copy is made on the runner), and uploads screenshot.png + console.log + ehyp.log.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED disk to boot with ehyp"
+        default: "windows-tiny11core"
+      disks_repository:
+        description: "the ghcr repository that holds the disk"
+        default: "easydev-org/easyvm-windows"
+      ehyp_release:
+        description: "the easy-hypervisor release tag to install (empty = build from source at the pinned ref)"
+        default: ""
+      ehyp_ref:
+        description: "the easy-hypervisor git ref to build when ehyp_release is empty"
+        default: "feat/windows-darwin"
+      boot_timeout_sec:
+        description: "seconds the guest gets to reach its desktop"
+        default: "900"
+      agent_timeout_sec:
+        description: "seconds to wait for the reverse easyvm-agent to connect"
+        default: "300"
+
+concurrency:
+  group: ehyp-smoke-windows-tiny11core
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: boot the published disk with ehyp and prove the desktop + agent
+        id: smoke
+        uses: ./.github/actions/ehyp-smoke
+        with:
+          disk_repository: ${{ inputs.disks_repository }}
+          disk_tag: ${{ inputs.from_tag }}
+          family: windows
+          boot_timeout_sec: ${{ inputs.boot_timeout_sec }}
+          agent_timeout_sec: ${{ inputs.agent_timeout_sec }}
+          ehyp_release: ${{ inputs.ehyp_release }}
+          artifacts_dir: ehyp-smoke
+
+      - name: upload the evidence (screenshot, console, ehyp log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ehyp-smoke-windows-tiny11core
+          path: ehyp-smoke/
+          if-no-files-found: warn
+          retention-days: 14
