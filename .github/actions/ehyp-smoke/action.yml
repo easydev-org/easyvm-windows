@@ -137,6 +137,7 @@ runs:
       env:
         EHYP: ${{ steps.ehyp.outputs.bin }}
         FAMILY: ${{ inputs.family }}
+        DISK_TAG: ${{ inputs.disk_tag }}
         DISK: ${{ steps.pull.outputs.raw }}
         WORK: ${{ inputs.artifacts_dir }}
         BOOT_TIMEOUT: ${{ inputs.boot_timeout_sec }}

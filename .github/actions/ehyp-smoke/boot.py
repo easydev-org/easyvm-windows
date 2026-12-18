@@ -51,6 +51,11 @@ def env_for_family(family: str) -> dict:
             "EASY_HYPERVISOR_VGA": "1",
             "EASY_HYPERVISOR_TIMER_TICK": "1000",
         })
+        # Windows Server 2025 ships only the inbox NVMe driver (stornvme) and no viostor, so the
+        # primary disk must be exposed as NVMe (DISK0_NVME=1).
+        tag = (os.environ.get("DISK_TAG") or "").lower()
+        if "server2025" in tag or "server-2025" in tag:
+            e["EASY_HYPERVISOR_DISK0_NVME"] = "1"
     elif family == "macos":
         # OpenCore + AppleSMC + virtio-vga (the qemu-shaped 1af4:1050 device macOS binds), xHCI
         # keyboard+tablet, the 2 GiB low + 10 GiB high RAM split XNU needs, 8 xHCI ports, SMC fix-ups.
