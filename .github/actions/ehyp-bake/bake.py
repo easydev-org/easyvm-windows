@@ -166,8 +166,14 @@ def is_desktop(s: dict) -> bool:
     # so the 10 family uses a lower mean threshold.
     px = s.get("pixels_nonblack", 0)
     mean = s.get("mean", 0)
+    # The reference desktop frames measured in the repo:
+    #   windows-10  desktop mean ~122  (Setup pages dark, mean < 2)
+    #   windows-ltsc desktop mean ~151 (Win11-kernel Setup pages mean ~83..118)
+    #   windows-11  desktop mean ~205 (Setup language page mean ~118)
     if FAMILY == "windows-10":
         return px > 900_000 and mean > 60.0
+    if FAMILY == "windows-ltsc":
+        return px > 1_000_000 and mean > 135.0
     return px > 1_000_000 and mean > 170.0
 
 
