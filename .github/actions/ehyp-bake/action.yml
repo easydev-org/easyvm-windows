@@ -68,7 +68,7 @@ runs:
       run: |
         set -euo pipefail
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full xorriso python3-pil python3-numpy >/dev/null
+        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full xorriso ovmf python3-pil python3-numpy >/dev/null
         test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
         sudo chmod 666 /dev/kvm
 
