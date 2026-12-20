@@ -1,0 +1,186 @@
+name: 'ehyp-bake'
+description: >-
+  Bake a Windows disk from the family's installation medium with easy-hypervisor (ehyp, the
+  standalone KVM VMM) instead of qemu. Boots the medium unattended with the answer CD and the
+  virtio-win driver CD as xHCI USB mass-storage (qemu's `usb-storage` shape), waits for the Windows
+  desktop, and optionally publishes the produced sparse raw disk to ghcr.
+author: easydev-org
+branding:
+  icon: hard-drive
+  color: blue
+
+inputs:
+  family:
+    description: 'Windows family to bake (windows-11; the recipe is shared by 10/ltsc/server2025).'
+    required: false
+    default: 'windows-11'
+  windows_tag:
+    description: 'ghcr tag holding the installation medium (e.g. iso-windows-11).'
+    required: true
+  answer_tag:
+    description: 'ghcr tag holding the answer CD (e.g. answer-windows-11).'
+    required: true
+  virtio_tag:
+    description: 'ghcr tag holding the virtio-win driver CD (default iso-virtio-win).'
+    required: false
+    default: 'iso-virtio-win'
+  disks_repository:
+    description: 'ghcr repository that holds the media and receives the baked disk.'
+    required: true
+  publish_tag:
+    description: 'Tag to publish the baked disk under (empty = do not publish).'
+    required: false
+    default: ''
+  disk_gb:
+    description: 'Logical size of the sparse raw disk.'
+    required: false
+    default: '128'
+  install_timeout_sec:
+    description: 'Seconds to wait for the Windows desktop.'
+    required: false
+    default: '14400'
+  ehyp_release:
+    description: 'easy-hypervisor release tag to install (empty = build from source at ehyp_ref).'
+    required: false
+    default: ''
+  ehyp_ref:
+    description: 'easy-hypervisor git ref to build when ehyp_release is empty.'
+    required: false
+    default: 'feat/win-mac-on-main'
+  artifacts_dir:
+    description: 'Directory for the evidence and the baked disk.'
+    required: false
+    default: 'ehyp-bake'
+
+outputs:
+  booted:
+    description: 'true when the Windows desktop was reached.'
+    value: ${{ steps.bake.outputs.booted }}
+  disk:
+    description: 'Path to the baked sparse raw disk.'
+    value: ${{ steps.bake.outputs.disk }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: prerequisites (KVM, tools)
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full xorriso python3-pil python3-numpy >/dev/null
+        test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+        sudo chmod 666 /dev/kvm
+
+    - name: resolve the ehyp binary
+      id: ehyp
+      shell: bash
+      env:
+        EHYP_RELEASE: ${{ inputs.ehyp_release }}
+        EHYP_REF: ${{ inputs.ehyp_ref }}
+      run: |
+        set -euo pipefail
+        if [ -x /usr/local/bin/ehyp ] && [ -z "$EHYP_RELEASE" ]; then
+          echo "bin=/usr/local/bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        mkdir -p "$RUNNER_TEMP/ehyp-bin"
+        if [ -n "$EHYP_RELEASE" ]; then
+          gh release download "$EHYP_RELEASE" -R easydev-org/easy-hypervisor -p 'ehyp' \
+            -O "$RUNNER_TEMP/ehyp-bin/ehyp" --clobber
+          chmod +x "$RUNNER_TEMP/ehyp-bin/ehyp"
+          echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        git clone --depth 1 --branch "${EHYP_REF:-feat/win-mac-on-main}" \
+          https://github.com/easydev-org/easy-hypervisor "$RUNNER_TEMP/easy-hypervisor"
+        sudo apt-get install -y --no-install-recommends protobuf-compiler build-essential pkg-config >/dev/null
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+        export PATH="$HOME/.cargo/bin:$PATH"
+        ( cd "$RUNNER_TEMP/easy-hypervisor" && sh scripts/build-static.sh )
+        cp "$RUNNER_TEMP/easy-hypervisor/dist/ehyp" "$RUNNER_TEMP/ehyp-bin/ehyp"
+        echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+
+    - name: pull the three media from ghcr and normalise them to bare files
+      id: media
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        DISK_REPO: ${{ inputs.disks_repository }}
+        WIN_TAG: ${{ inputs.windows_tag }}
+        ANS_TAG: ${{ inputs.answer_tag }}
+        VIRTIO_TAG: ${{ inputs.virtio_tag }}
+      run: |
+        set -euo pipefail
+        d="$RUNNER_TEMP/ehyp-media"
+        mkdir -p "$d"
+        pull_one() {
+          tag="$1"; out="$2"
+          raw="$out.raw"
+          bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$tag" "$raw" 8
+          magic=$(dd if="$raw" bs=1 skip=$((16*2048+1)) count=5 2>/dev/null | tr -d '\0' || true)
+          if [ "$magic" = "CD001" ]; then
+            mv -f "$raw" "$out"
+          elif tar -tf "$raw" >/dev/null 2>&1; then
+            rm -rf "$d/unpack" && mkdir -p "$d/unpack"
+            tar -xf "$raw" -C "$d/unpack"
+            one=$(find "$d/unpack" -maxdepth 1 -type f | head -1)
+            [ -n "$one" ] || { echo "::error::$tag tar held no file"; exit 1; }
+            mv -f "$one" "$out"
+            rm -rf "$d/unpack"
+          else
+            mv -f "$raw" "$out"
+          fi
+          rm -f "$raw"
+          ls -l "$out"
+        }
+        pull_one "$WIN_TAG" "$d/windows.iso"
+        pull_one "$ANS_TAG" "$d/answer.iso"
+        pull_one "$VIRTIO_TAG" "$d/virtio-win.iso"
+        echo "windows=$d/windows.iso" >> "$GITHUB_OUTPUT"
+        echo "answer=$d/answer.iso" >> "$GITHUB_OUTPUT"
+        echo "virtio=$d/virtio-win.iso" >> "$GITHUB_OUTPUT"
+
+    - name: bake the disk with ehyp and prove the desktop
+      id: bake
+      shell: bash
+      env:
+        EHYP: ${{ steps.ehyp.outputs.bin }}
+        WINDOWS_ISO: ${{ steps.media.outputs.windows }}
+        ANSWER_ISO: ${{ steps.media.outputs.answer }}
+        VIRTIO_ISO: ${{ steps.media.outputs.virtio }}
+        WORK: ${{ inputs.artifacts_dir }}
+        DISK: ${{ inputs.artifacts_dir }}/disk.raw
+        INSTALL_TIMEOUT: ${{ inputs.install_timeout_sec }}
+        DISK_GB: ${{ inputs.disk_gb }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$WORK"
+        python3 .github/actions/ehyp-bake/bake.py
+        test "$(cat "$WORK/booted")" = "true"
+        echo "booted=true" >> "$GITHUB_OUTPUT"
+        echo "disk=$DISK" >> "$GITHUB_OUTPUT"
+        echo "allocated MiB: $(( $(du -B1 "$DISK" | cut -f1) >> 20 ))"
+
+    - name: stop ehyp
+      if: always()
+      shell: bash
+      run: |
+        set -u
+        curl -s -m 10 -X POST http://127.0.0.1:5997/api/command \
+          -H "Content-Type: application/json" -d '{"command":"stop"}' >/dev/null 2>&1 || true
+        if [ -f "${{ inputs.artifacts_dir }}/ehyp.pid" ]; then
+          kill "$(cat "${{ inputs.artifacts_dir }}/ehyp.pid")" 2>/dev/null || true
+        fi
+
+    - name: publish the disk to ghcr
+      if: inputs.publish_tag != '' && steps.bake.outputs.booted == 'true'
+      uses: easydev-org/easyactions/oci-push@main
+      with:
+        path: ${{ inputs.artifacts_dir }}/disk.raw
+        tag: ${{ inputs.publish_tag }}
+        repository: ${{ inputs.disks_repository }}
+        media-type: application/vnd.easydev.disk.raw
+        token: ${{ github.token }}
+        compress: zstd
+        check-name: ehyp-bake-${{ inputs.publish_tag }}

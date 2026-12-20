@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Bake a Windows 11 disk with easy-hypervisor (ehyp) instead of qemu.
+
+This is the ehyp twin of the qemu `windows-11-install-python` leg. The recipe is the one measured on
+the pod (2026-12-20) that reached the Windows 11 desktop and then booted the produced disk on its own:
+
+  * primary disk: virtio-blk on a sparse raw file (the answer CD carries the viostor driver)
+  * install medium: windows.iso as an AHCI SATAPI CD-ROM
+  * answer CD and virtio-win ISO: USB mass-storage behind xHCI (`usb_cdroms`), exactly like the qemu
+    recipe's `-device usb-storage,bus=xhci.0`. Windows Setup looks for its answer file on removable
+    USB storage; with the answer CD on AHCI it stopped at "We're getting a few things ready".
+  * display: BochsVBE std-VGA, xHCI keyboard+tablet (the only input path on pc)
+  * irq: allow_msi + allow_intx_fallback (the AHCI/virtio-net devices need MSI/INTx)
+  * no network: the install needs none and a tap would only add a failure mode
+
+The guest runs Setup unattended from `Autounattend.xml` on the answer CD: it partitions and formats
+the disk, applies the WIM, reboots through FirstBoot/PreSysPrep/PostSysPrep/PreOOBE/PostOOBE, signs
+in as `vmuser` (AutoLogon) and lands on the desktop. The desktop is proved by the frame: the blue
+"Installing Windows" screen has mean ~83, the OOBE screen ~45, the desktop wallpaper > 110 with almost
+the whole frame drawn.
+
+Inputs (environment):
+  EHYP            path to the ehyp binary
+  DISK            path to the sparse raw disk (created if absent)
+  WINDOWS_ISO     the installation medium
+  ANSWER_ISO      the answer CD (Autounattend.xml + $WinPEDriver$)
+  VIRTIO_ISO      the virtio-win driver medium (usb-storage)
+  WORK            evidence directory
+  INSTALL_TIMEOUT seconds to wait for the desktop (default 14400)
+  DISK_GB         logical size of the sparse raw disk (default 128)
+
+Writes $WORK/{ehyp.log,console.log,screenshot.png,state.json,booted}.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import urllib.request
+
+WORK = pathlib.Path(os.environ["WORK"])
+EHYP = os.environ["EHYP"]
+DISK = pathlib.Path(os.environ["DISK"])
+WINDOWS_ISO = os.environ["WINDOWS_ISO"]
+ANSWER_ISO = os.environ["ANSWER_ISO"]
+VIRTIO_ISO = os.environ["VIRTIO_ISO"]
+TIMEOUT = int(os.environ.get("INSTALL_TIMEOUT", "14400"))
+DISK_GB = int(os.environ.get("DISK_GB", "128"))
+LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
+AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
+OVMF_CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
+OVMF_VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
+
+
+def write_config(toml_path: pathlib.Path) -> None:
+    vars_dst = WORK / "OVMF_VARS.fd"
+    vars_dst.write_bytes(pathlib.Path(OVMF_VARS).read_bytes())
+    toml = f"""machine = "q35"
+memory_mib = 4096
+vcpus = 2
+irqchip = "kernel"
+work_dir = "{WORK}"
+serial_log = "{WORK}/console.log"
+cdroms = ["{WINDOWS_ISO}"]
+usb_cdroms = ["{ANSWER_ISO}", "{VIRTIO_ISO}"]
+[display]
+device = "stdvga"
+vnc = "127.0.0.1:6199"
+width = 1024
+height = 768
+[firmware]
+code = "{OVMF_CODE}"
+vars = "{vars_dst}"
+[[disks]]
+path = "{DISK}"
+overlay = false
+[storage]
+controller = "virtio-blk"
+[network]
+device = "none"
+[input]
+xhci = true
+[irq]
+allow_msi = true
+allow_intx_fallback = true
+[acpi]
+cpus = true
+madt_qemu = true
+"""
+    toml_path.write_text(toml)
+
+
+def screenshot_png() -> bytes | None:
+    try:
+        with urllib.request.urlopen("http://%s/api/screen.png" % LISTEN, timeout=30) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def analyse(png: bytes):
+    from PIL import Image
+    import numpy as np
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    a = np.asarray(im)
+    w, h = im.size
+    return {
+        "width": w, "height": h,
+        "pixels_nonblack": int((a.sum(2) > 30).sum()),
+        "mean": round(float(a.mean()), 2),
+    }
+
+
+def is_desktop(s: dict) -> bool:
+    # The Windows 11 desktop wallpaper: almost the whole frame drawn and a bright mean (>110). The
+    # blue "Installing Windows 11" page is mean ~83, the OOBE page ~45, firmware dark (<10).
+    return s.get("pixels_nonblack", 0) > 900_000 and s.get("mean", 0) > 110.0
+
+
+def main() -> int:
+    WORK.mkdir(parents=True, exist_ok=True)
+    if not DISK.exists():
+        subprocess.run(["truncate", "-s", f"{DISK_GB}G", str(DISK)], check=True)
+    toml_path = WORK / "machine.toml"
+    write_config(toml_path)
+    env = dict(os.environ)
+    env["RUST_LOG"] = "info"
+    log = open(WORK / "ehyp.log", "wb")
+    proc = subprocess.Popen(
+        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN,
+         "--agent-listen", AGENT_LISTEN],
+        stdout=log, stderr=subprocess.STDOUT, env=env,
+    )
+    started = time.time()
+    booted = False
+    shot = None
+    stats = {}
+    last_png = None
+    try:
+        while time.time() - started < TIMEOUT:
+            time.sleep(5)
+            if proc.poll() is not None:
+                print("ehyp exited early rc=%s" % proc.returncode)
+                break
+            png = screenshot_png()
+            if not png:
+                continue
+            last_png = png
+            try:
+                s = analyse(png)
+            except Exception:
+                continue
+            if int(time.time() - started) % 60 < 6:
+                print("t=%ds %s" % (int(time.time() - started), json.dumps(s)), flush=True)
+            if is_desktop(s):
+                # Require two consecutive desktop frames so a transient frame does not end the wait.
+                time.sleep(5)
+                png2 = screenshot_png()
+                if png2:
+                    try:
+                        s2 = analyse(png2)
+                        if is_desktop(s2):
+                            booted = True
+                            shot = png2
+                            stats = s2
+                            break
+                    except Exception:
+                        pass
+        if not booted and last_png:
+            (WORK / "screenshot.png").write_bytes(last_png)
+            try:
+                stats = analyse(last_png)
+            except Exception:
+                stats = {}
+    finally:
+        if booted and proc.poll() is None:
+            (WORK / "ehyp.pid").write_text(str(proc.pid))
+        else:
+            try:
+                urllib.request.urlopen(urllib.request.Request(
+                    "http://%s/api/command" % LISTEN, method="POST",
+                    data=b'{"command":"stop"}',
+                    headers={"Content-Type": "application/json"}), timeout=10)
+            except Exception:
+                pass
+            time.sleep(1)
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except Exception:
+                    proc.kill()
+        log.close()
+
+    if shot:
+        (WORK / "screenshot.png").write_bytes(shot)
+    elapsed = round(time.time() - started, 1)
+    state = {"booted": booted, "elapsed_sec": elapsed, **stats}
+    (WORK / "state.json").write_text(json.dumps(state, indent=2))
+    (WORK / "booted").write_text("true" if booted else "false")
+    print(json.dumps(state))
+    if not booted:
+        print("::error::the Windows 11 desktop was not reached within %ds" % TIMEOUT)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
