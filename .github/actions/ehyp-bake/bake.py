@@ -11,7 +11,10 @@ the pod (2026-12-20) that reached the Windows 11 desktop and then booted the pro
     USB storage; with the answer CD on AHCI it stopped at "We're getting a few things ready".
   * display: BochsVBE std-VGA, xHCI keyboard+tablet (the only input path on pc)
   * irq: allow_msi + allow_intx_fallback (the AHCI/virtio-net devices need MSI/INTx)
-  * no network: the install needs none and a tap would only add a failure mode
+  * network: virtio-net on ehyp's in-process slirp (no tap, no root). The host HTTP share is
+    forwarded to the guest at 172.30.0.1:8080 / 10.0.2.2:8080, so SetupComplete.cmd (baked into the
+    installation medium) downloads `easyvm-agent-windows-amd64.exe` from the share and registers the
+    AtStartup SYSTEM task — exactly what the qemu legs stage via `scripts/stage-agent.py`.
 
 The guest runs Setup unattended from `Autounattend.xml` on the answer CD: it partitions and formats
 the disk, applies the WIM, reboots through FirstBoot/PreSysPrep/PostSysPrep/PreOOBE/PostOOBE, signs
@@ -54,6 +57,8 @@ LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
 AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
 OVMF_CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
+SHARE_DIR = os.environ.get("SHARE_DIR", "")
+SHARE_LISTEN = os.environ.get("SHARE_LISTEN", "127.0.0.1:8080")
 
 
 def write_config(toml_path: pathlib.Path) -> None:
@@ -81,7 +86,11 @@ overlay = false
 [storage]
 controller = "virtio-blk"
 [network]
-device = "none"
+device = "virtio-net"
+mac = "52:54:00:56:4d:01"
+[share]
+listen = "{SHARE_LISTEN}"
+dir = "{SHARE_DIR}"
 [input]
 xhci = true
 [irq]
@@ -113,6 +122,34 @@ def analyse(png: bytes):
         "pixels_nonblack": int((a.sum(2) > 30).sum()),
         "mean": round(float(a.mean()), 2),
     }
+
+
+def agent_cmd(path: str) -> dict:
+    req = urllib.request.Request(
+        "http://%s/api/command" % LISTEN,
+        data=json.dumps({"command": "agent", "text": path}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode())
+
+
+def wait_agent(timeout: float = 180.0) -> tuple[bool, str]:
+    """Wait for the disk's easyvm-agent to dial in and answer /healthz.
+
+    SetupComplete.cmd installs it during the install (from the host share) and registers an AtStartup
+    SYSTEM task, so by the desktop it should already be connected. Recorded, not fatal: the desktop is
+    the bake's pass condition; the agent is proved by the smoke workflow.
+    """
+    started = time.time()
+    while time.time() - started < timeout:
+        try:
+            r = agent_cmd("/healthz")
+            if r.get("ok"):
+                return True, str(r.get("output", ""))
+        except Exception:
+            pass
+        time.sleep(5)
+    return False, ""
 
 
 def is_desktop(s: dict) -> bool:
@@ -205,7 +242,11 @@ def main() -> int:
     if shot:
         (WORK / "screenshot.png").write_bytes(shot)
     elapsed = round(time.time() - started, 1)
-    state = {"booted": booted, "elapsed_sec": elapsed, **stats}
+    agent_ok, agent_info = wait_agent(120.0) if booted else (False, "")
+    if agent_ok:
+        print("agent connected: %r" % agent_info[:120], flush=True)
+    state = {"booted": booted, "elapsed_sec": elapsed, **stats,
+             "agent_connected": agent_ok}
     (WORK / "state.json").write_text(json.dumps(state, indent=2))
     (WORK / "booted").write_text("true" if booted else "false")
     print(json.dumps(state))

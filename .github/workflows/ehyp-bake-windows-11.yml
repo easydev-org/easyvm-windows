@@ -30,6 +30,9 @@ on:
       virtio_tag:
         description: "the ghcr tag holding the virtio-win driver CD"
         default: "iso-virtio-win"
+      agent_tag:
+        description: "the ghcr tag holding the Windows easyvm-agent"
+        default: "easyvm-agent-windows"
       disks_repository:
         description: "the ghcr repository that holds the media and receives the disk"
         default: "easydev-org/easyvm-windows"
@@ -73,6 +76,7 @@ jobs:
           windows_tag: ${{ inputs.windows_tag }}
           answer_tag: ${{ inputs.answer_tag }}
           virtio_tag: ${{ inputs.virtio_tag }}
+          agent_tag: ${{ inputs.agent_tag }}
           disks_repository: ${{ inputs.disks_repository }}
           publish_tag: ${{ inputs.publish_tag }}
           disk_gb: ${{ inputs.disk_gb }}

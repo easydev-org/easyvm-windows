@@ -42,7 +42,8 @@ def main() -> int:
     info = ""
     while time.time() - started < TIMEOUT:
         try:
-            r = cmd({"command": "agent", "agent_path": "/healthz"})
+            # `text` is the path field (agent_path was rejected/ignored after the typed wire schema)
+            r = cmd({"command": "agent", "text": "/healthz"})
             if r.get("ok"):
                 connected = True
                 info = str(r.get("output", ""))
