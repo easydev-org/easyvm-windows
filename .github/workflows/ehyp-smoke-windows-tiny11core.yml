@@ -26,7 +26,7 @@ on:
         default: ""
       ehyp_ref:
         description: "the easy-hypervisor git ref to build when ehyp_release is empty"
-        default: "feat/windows-darwin"
+        default: "feat/win-mac-on-main"
       boot_timeout_sec:
         description: "seconds the guest gets to reach its desktop"
         default: "900"
@@ -59,6 +59,7 @@ jobs:
           boot_timeout_sec: ${{ inputs.boot_timeout_sec }}
           agent_timeout_sec: ${{ inputs.agent_timeout_sec }}
           ehyp_release: ${{ inputs.ehyp_release }}
+          ehyp_ref: ${{ inputs.ehyp_ref }}
           artifacts_dir: ehyp-smoke
 
       - name: upload the evidence (screenshot, console, ehyp log)
