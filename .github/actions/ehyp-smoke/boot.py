@@ -113,6 +113,9 @@ path = "{DISK}"
 overlay = false
 [storage]
 {storage}
+[network]
+device = "virtio-net"
+mac = "52:54:00:56:4d:01"
 [input]
 xhci = true
 [irq]
