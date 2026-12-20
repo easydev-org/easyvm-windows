@@ -116,9 +116,15 @@ def analyse(png: bytes):
 
 
 def is_desktop(s: dict) -> bool:
-    # The Windows 11 desktop wallpaper: almost the whole frame drawn and a bright mean (>110). The
-    # blue "Installing Windows 11" page is mean ~83, the OOBE page ~45, firmware dark (<10).
-    return s.get("pixels_nonblack", 0) > 900_000 and s.get("mean", 0) > 110.0
+    # Measured on the pod (2026-12-20), 1280x800:
+    #   firmware           mean  0
+    #   OOBE blue page     mean ~45
+    #   "Installing N%"    mean ~83
+    #   Setup language     mean ~118   (pixels ~1.022M)
+    #   Windows 11 desktop mean ~205   (pixels ~1.024M)
+    # The Setup language page is the one that fooled an earlier threshold of 110; 170 separates the
+    # desktop wallpaper from every installer/OOBE page with a wide margin.
+    return s.get("pixels_nonblack", 0) > 1_000_000 and s.get("mean", 0) > 170.0
 
 
 def main() -> int:
