@@ -46,6 +46,7 @@ import time
 import urllib.request
 
 WORK = pathlib.Path(os.environ["WORK"])
+FAMILY = os.environ.get("FAMILY", "windows-11")
 EHYP = os.environ["EHYP"]
 DISK = pathlib.Path(os.environ["DISK"])
 WINDOWS_ISO = os.environ["WINDOWS_ISO"]
@@ -160,8 +161,14 @@ def is_desktop(s: dict) -> bool:
     #   Setup language     mean ~118   (pixels ~1.022M)
     #   Windows 11 desktop mean ~205   (pixels ~1.024M)
     # The Setup language page is the one that fooled an earlier threshold of 110; 170 separates the
-    # desktop wallpaper from every installer/OOBE page with a wide margin.
-    return s.get("pixels_nonblack", 0) > 1_000_000 and s.get("mean", 0) > 170.0
+    # Windows 11 desktop wallpaper from every installer/OOBE page with a wide margin.
+    # Windows 10's desktop is its blue wallpaper at mean ~106.8 (its Setup page is dark, mean < 2),
+    # so the 10 family uses a lower mean threshold.
+    px = s.get("pixels_nonblack", 0)
+    mean = s.get("mean", 0)
+    if FAMILY == "windows-10":
+        return px > 900_000 and mean > 60.0
+    return px > 1_000_000 and mean > 170.0
 
 
 def main() -> int:
@@ -251,7 +258,7 @@ def main() -> int:
     (WORK / "booted").write_text("true" if booted else "false")
     print(json.dumps(state))
     if not booted:
-        print("::error::the Windows 11 desktop was not reached within %ds" % TIMEOUT)
+        print("::error::the %s desktop was not reached within %ds" % (FAMILY, TIMEOUT))
         return 1
     return 0
 

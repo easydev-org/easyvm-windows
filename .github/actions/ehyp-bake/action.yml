@@ -169,6 +169,7 @@ runs:
       shell: bash
       env:
         EHYP: ${{ steps.ehyp.outputs.bin }}
+        FAMILY: ${{ inputs.family }}
         WINDOWS_ISO: ${{ steps.media.outputs.windows }}
         ANSWER_ISO: ${{ steps.media.outputs.answer }}
         VIRTIO_ISO: ${{ steps.media.outputs.virtio }}
