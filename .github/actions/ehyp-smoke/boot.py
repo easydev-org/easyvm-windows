@@ -92,7 +92,10 @@ def write_config(family: str, toml_path: pathlib.Path) -> None:
         tag = (os.environ.get("DISK_TAG") or "").lower()
         server2025 = ("server2025" in tag) or ("server-2025" in tag)
         storage = 'controller = "nvme"\n' if server2025 else 'controller = "virtio-blk"\n'
-        irq = "allow_msi = true\nallow_intx_fallback = true\n" if server2025 else "allow_msi = false\nallow_intx_fallback = false\n"
+        # Every published Windows disk (and the baked Windows 11 ehyp disk) expects MSI-X with the
+        # INTx fallback enabled; disabling them leaves the virtio-blk disk unseen and OVMF parks on
+        # the TianoCore splash (MEASURED: run 50689307147 with allow_msi=false).
+        irq = "allow_msi = true\nallow_intx_fallback = true\n"
         toml = f"""machine = "q35"
 memory_mib = 4096
 vcpus = 2
