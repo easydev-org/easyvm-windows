@@ -122,7 +122,10 @@ mac = "52:54:00:56:4d:01"
 [input]
 xhci = true
 [irq]
-{irq}"""
+{irq}
+[acpi]
+cpus = true
+madt_qemu = true"""
     else:
         code = fw / "macos.rom"
         vars_dst = WORK / "macos.vars"
