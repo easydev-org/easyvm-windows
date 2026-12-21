@@ -65,6 +65,12 @@ SHARE_LISTEN = os.environ.get("SHARE_LISTEN", "127.0.0.1:8080")
 def write_config(toml_path: pathlib.Path) -> None:
     vars_dst = WORK / "OVMF_VARS.fd"
     vars_dst.write_bytes(pathlib.Path(OVMF_VARS).read_bytes())
+    # Server 2025's applied image carries only the inbox NVMe driver (stornvme) and no viostor, so
+    # the primary disk is NVMe; every other family uses virtio-blk (the answer CD carries viostor).
+    # Server 2025's WinPE does not scan the separate answer CD, so its Autounattend.xml is embedded
+    # at the installation medium root by artifacts-publish (the answer CD is still attached).
+    server = FAMILY in ("windows-server2025", "server2025")
+    storage = 'controller = "nvme"' if server else 'controller = "virtio-blk"'
     toml = f"""machine = "q35"
 memory_mib = 4096
 vcpus = 2
@@ -85,7 +91,7 @@ vars = "{vars_dst}"
 path = "{DISK}"
 overlay = false
 [storage]
-controller = "virtio-blk"
+{storage}
 [network]
 device = "virtio-net"
 mac = "52:54:00:56:4d:01"
@@ -179,6 +185,10 @@ def is_desktop(s: dict) -> bool:
         # window on purple (mean ~90..101, white ~0.24..0.27). Require BOTH a bright mean AND little
         # white area so neither page can be mistaken for the other.
         return px > 1_000_000 and mean > 110.0 and s.get("white_frac", 1.0) < 0.05
+    if FAMILY in ("windows-server2025", "server2025"):
+        # Server Core is headless (SAC/text console, no desktop). "Booted" is proved by the agent
+        # answering /healthz, not by a drawn frame, so the screen is not the gate.
+        return True
     if FAMILY == "windows-ltsc":
         return px > 1_000_000 and mean > 135.0
     return px > 1_000_000 and mean > 170.0
@@ -262,7 +272,11 @@ def main() -> int:
     if shot:
         (WORK / "screenshot.png").write_bytes(shot)
     elapsed = round(time.time() - started, 1)
-    agent_ok, agent_info = wait_agent(120.0) if booted else (False, "")
+    if FAMILY in ("windows-server2025", "server2025"):
+        agent_ok, agent_info = wait_agent(float(os.environ.get("AGENT_TIMEOUT", "900")))
+        booted = agent_ok
+    else:
+        agent_ok, agent_info = wait_agent(120.0) if booted else (False, "")
     if agent_ok:
         print("agent connected: %r" % agent_info[:120], flush=True)
     state = {"booted": booted, "elapsed_sec": elapsed, **stats,
