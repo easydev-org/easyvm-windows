@@ -32,7 +32,10 @@ on:
         default: "900"
       agent_timeout_sec:
         description: "seconds to wait for the reverse easyvm-agent to connect"
-        default: "300"
+        # The applied Server 2025 image reboots once on its first boot (0xCF9 at ~t+6min: specialize
+        # finishes, then it boots again and the EasyVMAgent boot service starts). 300 s from the first
+        # screen was not enough for that second boot; give it 600 s.
+        default: "600"
 
 concurrency:
   group: ehyp-smoke-windows-server2025
