@@ -187,8 +187,8 @@ def is_desktop(s: dict) -> bool:
         return px > 1_000_000 and mean > 110.0 and s.get("white_frac", 1.0) < 0.05
     if FAMILY in ("windows-server2025", "server2025"):
         # Server Core is headless (SAC/text console, no desktop). "Booted" is proved by the agent
-        # answering /healthz, not by a drawn frame, so the screen is not the gate.
-        return True
+        # answering /healthz (the wait loop polls the agent instead of the frame; see main()).
+        return False
     if FAMILY == "windows-ltsc":
         return px > 1_000_000 and mean > 135.0
     return px > 1_000_000 and mean > 170.0
@@ -214,11 +214,25 @@ def main() -> int:
     stats = {}
     last_png = None
     try:
+        server = FAMILY in ("windows-server2025", "server2025")
         while time.time() - started < TIMEOUT:
             time.sleep(5)
             if proc.poll() is not None:
                 print("ehyp exited early rc=%s" % proc.returncode)
                 break
+            if server:
+                # Headless Server Core: the agent answering /healthz is the proof the OS booted and
+                # the SetupComplete-installed agent runs. The screen stays blank/SAC text, so do
+                # not gate on it. The image reboots once on first boot; keep polling the agent.
+                ok, info = wait_agent(15.0)
+                if ok:
+                    print("agent connected: %r" % info[:120], flush=True)
+                    booted = True
+                    stats = {"agent_info": info[:120]}
+                    break
+                if int(time.time() - started) % 60 < 6:
+                    print("t=%ds waiting for agent" % int(time.time() - started), flush=True)
+                continue
             png = screenshot_png()
             if not png:
                 continue
@@ -273,8 +287,11 @@ def main() -> int:
         (WORK / "screenshot.png").write_bytes(shot)
     elapsed = round(time.time() - started, 1)
     if FAMILY in ("windows-server2025", "server2025"):
-        agent_ok, agent_info = wait_agent(float(os.environ.get("AGENT_TIMEOUT", "900")))
-        booted = agent_ok
+        agent_ok, agent_info = (booted, stats.get("agent_info", ""))
+        if booted and not shot:
+            png = screenshot_png()
+            if png:
+                shot = png
     else:
         agent_ok, agent_info = wait_agent(120.0) if booted else (False, "")
     if agent_ok:
