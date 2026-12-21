@@ -122,6 +122,9 @@ def analyse(png: bytes):
         "width": w, "height": h,
         "pixels_nonblack": int((a.sum(2) > 30).sum()),
         "mean": round(float(a.mean()), 2),
+        # fraction of near-white pixels: the Windows 10 Setup page is a big white window (~0.24..0.27)
+        # while the Windows 10 desktop wallpaper is blue with only ~0.007 white pixels.
+        "white_frac": round(float((a.min(2) > 220).mean()), 4),
     }
 
 
@@ -172,7 +175,10 @@ def is_desktop(s: dict) -> bool:
     #   windows-ltsc desktop mean ~151 (Win11-kernel Setup pages mean ~83..118)
     #   windows-11  desktop mean ~205 (Setup language page mean ~118)
     if FAMILY == "windows-10":
-        return px > 1_000_000 and mean > 110.0
+        # The desktop is the blue wallpaper (mean ~122, white ~0.007); the Setup page is a big white
+        # window on purple (mean ~90..101, white ~0.24..0.27). Require BOTH a bright mean AND little
+        # white area so neither page can be mistaken for the other.
+        return px > 1_000_000 and mean > 110.0 and s.get("white_frac", 1.0) < 0.05
     if FAMILY == "windows-ltsc":
         return px > 1_000_000 and mean > 135.0
     return px > 1_000_000 and mean > 170.0
