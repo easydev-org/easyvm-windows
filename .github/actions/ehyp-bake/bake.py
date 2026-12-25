@@ -71,6 +71,19 @@ def write_config(toml_path: pathlib.Path) -> None:
     # at the installation medium root by artifacts-publish (the answer CD is still attached).
     server = FAMILY in ("windows-server2025", "server2025")
     storage = 'controller = "nvme"' if server else 'controller = "virtio-blk"'
+    evio = os.environ.get("EHYP_EVIO", "") == "1"
+    evio_toml = ""
+    if evio:
+        evio_toml = (
+            "\n[virtio.evio-channel]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "listen = \"tcp:127.0.0.1:19130\"\n"
+            "[virtio.evio-shmem]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "size_mib = 16\n"
+        )
     toml = f"""machine = "q35"
 memory_mib = 4096
 vcpus = 2
@@ -106,7 +119,7 @@ allow_intx_fallback = true
 [acpi]
 cpus = true
 madt_qemu = true
-"""
+{evio_toml}"""
     toml_path.write_text(toml)
 
 
