@@ -25,9 +25,13 @@ inputs:
     required: false
     default: 'iso-virtio-win'
   agent_tag:
-    description: 'ghcr tag holding the Windows easyvm-agent (staged into the host share before the bake).'
+    description: '(deprecated, ignored) the reverse easyvm-agent is replaced by EVRP over evio-channel.'
     required: false
-    default: 'easyvm-agent-windows'
+    default: ''
+  driver_tag:
+    description: 'ghcr tag holding the evcore.sys / evgpu.sys / evgpu.inf / ca.pem driver bundle.'
+    required: false
+    default: 'drivers-windows'
   disks_repository:
     description: 'ghcr repository that holds the media and receives the baked disk.'
     required: true
@@ -145,23 +149,26 @@ runs:
         echo "answer=$d/answer.iso" >> "$GITHUB_OUTPUT"
         echo "virtio=$d/virtio-win.iso" >> "$GITHUB_OUTPUT"
 
-    - name: stage the easyvm-agent into the host share
+    - name: stage the evcore/evgpu drivers into the host share
       id: share
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
         DISK_REPO: ${{ inputs.disks_repository }}
-        AGENT_TAG: ${{ inputs.agent_tag }}
+        DRIVER_TAG: ${{ inputs.driver_tag }}
       run: |
         set -euo pipefail
         d="$RUNNER_TEMP/ehyp-share"
         mkdir -p "$d"
-        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$AGENT_TAG" "$d/easyvm-agent-windows-amd64.exe" 8
-        # The same sha256 pin as scripts/stage-agent.py: a re-pushed tag with different bytes is refused.
-        echo "ae9e6db1a813085c439af85986fe48cb04610ffe15535d37d1ed6ff52bdf3743  $d/easyvm-agent-windows-amd64.exe" \
-          | sha256sum -c -
-        head -c2 "$d/easyvm-agent-windows-amd64.exe" | grep -q MZ
-        ls -l "$d/easyvm-agent-windows-amd64.exe"
+        # Drivers are produced by easy-vm-virtio (shims/windows evcore.sys + evgpu/evgpu.sys +
+        # evgpu/evgpu.inf + test CA cert) and published to ghcr as drivers-windows. The guest's
+        # SetupComplete.cmd downloads them, sets testsigning and registers the evcore service.
+        for f in evcore.sys evgpu.sys evgpu.inf ca.pem; do
+          bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DRIVER_TAG" "$d/$f" 8
+        done
+        head -c2 "$d/evcore.sys" | grep -q MZ
+        head -c2 "$d/evgpu.sys" | grep -q MZ
+        ls -l "$d"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
 
     - name: bake the disk with ehyp and prove the desktop
@@ -179,6 +186,7 @@ runs:
         DISK_GB: ${{ inputs.disk_gb }}
         SHARE_DIR: ${{ steps.share.outputs.dir }}
         SHARE_LISTEN: 127.0.0.1:8080
+        EHYP_EVIO: '1'
       run: |
         set -euo pipefail
         mkdir -p "$WORK"

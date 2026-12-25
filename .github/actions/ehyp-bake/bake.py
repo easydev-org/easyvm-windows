@@ -13,8 +13,9 @@ the pod (2026-12-20) that reached the Windows 11 desktop and then booted the pro
   * irq: allow_msi + allow_intx_fallback (the AHCI/virtio-net devices need MSI/INTx)
   * network: virtio-net on ehyp's in-process slirp (no tap, no root). The host HTTP share is
     forwarded to the guest at 172.30.0.1:8080 / 10.0.2.2:8080, so SetupComplete.cmd (baked into the
-    installation medium) downloads `easyvm-agent-windows-amd64.exe` from the share and registers the
-    AtStartup SYSTEM task — exactly what the qemu legs stage via `scripts/stage-agent.py`.
+    installation medium) downloads our signed test drivers (evcore.sys / evgpu.sys / evgpu.inf /
+    ca.pem) from the share, enables testsigning and registers `evcore` as a kernel service.
+    Guest control is EVRP over evio-channel (no easyvm-agent).
 
 The guest runs Setup unattended from `Autounattend.xml` on the answer CD: it partitions and formats
 the disk, applies the WIM, reboots through FirstBoot/PreSysPrep/PostSysPrep/PreOOBE/PostOOBE, signs
@@ -74,11 +75,14 @@ def write_config(toml_path: pathlib.Path) -> None:
     evio = os.environ.get("EHYP_EVIO", "") == "1"
     evio_toml = ""
     if evio:
+        # `evrp:` starts ehyp's in-process EVRP-over-evio bridge (replaces easyvm-agent: the
+        # HTTP /api/command agent command serves /healthz /info /exec /shutdown /set_display /
+        # /list /get /put /rm over this channel).
         evio_toml = (
             "\n[virtio.evio-channel]\n"
             "enabled = true\n"
             "transport = \"auto\"\n"
-            "listen = \"tcp:127.0.0.1:19130\"\n"
+            "listen = \"evrp:\"\n"
             "[virtio.evio-shmem]\n"
             "enabled = true\n"
             "transport = \"auto\"\n"
@@ -157,11 +161,11 @@ def agent_cmd(path: str) -> dict:
 
 
 def wait_agent(timeout: float = 180.0) -> tuple[bool, str]:
-    """Wait for the disk's easyvm-agent to dial in and answer /healthz.
+    """Wait for EVRP over evio-channel (/healthz) to answer.
 
-    SetupComplete.cmd installs it during the install (from the host share) and registers an AtStartup
-    SYSTEM task, so by the desktop it should already be connected. Recorded, not fatal: the desktop is
-    the bake's pass condition; the agent is proved by the smoke workflow.
+    SetupComplete.cmd stages evcore.sys/evgpu.sys (from the host share), enables testsigning and
+    registers the evcore kernel service; evcore starts EVRP over evio-channel at boot. Recorded, not
+    fatal: the desktop is the bake's pass condition; EVRP is proved by the smoke workflow.
     """
     started = time.time()
     while time.time() - started < timeout:
@@ -217,8 +221,7 @@ def main() -> int:
     env["RUST_LOG"] = "info"
     log = open(WORK / "ehyp.log", "wb")
     proc = subprocess.Popen(
-        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN,
-         "--agent-listen", AGENT_LISTEN],
+        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN],
         stdout=log, stderr=subprocess.STDOUT, env=env,
     )
     started = time.time()

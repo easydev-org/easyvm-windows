@@ -228,71 +228,45 @@ def verify(out):
 # download because it needs no PowerShell profile and no window.
 SETUP_COMPLETE = r"""@echo off
 setlocal
-set LOG=C:\Windows\Temp\easyvm-agent.log
+set LOG=C:\Windows\Temp\easyvm-evcore.log
 set DEST=C:\Windows\Temp\easyvm
 set BASE=http://172.30.0.1:8080/shared
 echo === SetupComplete.cmd %DATE% %TIME% >> "%LOG%"
 
-REM = C:\Windows\Temp, NOT C:\ProgramData =========================================
-REM MEASURED (run 47118999662, read back from the published disk's
-REM C:\Windows\Temp\easyvm-agent.log):
-REM     Access is denied.
-REM     download FAILED
-REM `mkdir C:\ProgramData\easyvm` succeeded and `certutil` could not write into it: SetupComplete
-REM runs as SYSTEM, and the fresh ProgramData tree has an ACL that refuses that write while Setup is
-REM still finishing. C:\Windows\Temp is SYSTEM's own directory and needs nothing.
-REM
-REM It also does not matter that Temp is cleaned eventually: the task copies nothing back, and the
-REM binary is re-downloadable from the share on any boot.
+REM = evcore/evgpu instead of easyvm-agent ==========================================
+REM Guest control is EVRP over evio-channel (inside evcore.kext/evcore.sys), not a reverse
+REM TCP agent. SetupComplete downloads the signed test drivers from the host share, sets
+REM testsigning (they are test-signed), registers evcore as a demand-start kernel service and
+REM stages evgpu.inf for the EvGpu display miniport.
 if not exist "%DEST%" mkdir "%DEST%"
 
-REM = POWERSHELL, NOT certutil =====================================================
-REM MEASURED TWICE (runs 47118999662 and 47131036070): `certutil -urlcache` answers
-REM     Access is denied.
-REM inside SetupComplete.cmd even when the destination is C:\Windows\Temp - because certutil stages
-REM the transfer through `%LOCALAPPDATA%\Microsoft\Windows\INetCache`, and SYSTEM has no user
-REM profile at this point in Setup. The line at the BOTTOM of this file then proves the network
-REM itself is fine: its `Invoke-WebRequest -Method Post` reaches the host share and this very log
-REM arrives there. So the download uses the same mechanism that already works.
-REM = THE VIRTIO-SERIAL DRIVER IS NO LONGER REQUIRED, AND THE STEP STAYS HARMLESS ====
-REM The agent reaches the host over `-connect` now (TCP, guest dials out), so it does not open the
-REM virtio-serial port. Installing vioser anyway costs nothing and keeps a guest that is switched to
-REM `-virtio-serial` later working; pnputil answers "up-to-date" and exits 0.
-REM `\\.\Global\org.easyvm.agent.0` IS CREATED BY vioserial. Without the driver the name does not
-REM exist, CreateFile answers "the system cannot find the file specified", and the agent exits - while
-REM the scheduled task still reports SUCCESS, because the TASK started, not the process.
-REM
-REM MEASURED: this answer CD carried Balloon, NetKVM, viogpudo, vioscsi and viostor and NOT vioserial,
-REM and the host timed out on a guest whose agent had installed and registered correctly.
-REM
-REM THE DRIVER COMES OFF THE virtio-win CD that is still attached at D:..M: during SetupComplete. One
-REM INF, not `pnputil /subdirs`: a subdirs walk installs a hundred packages and takes longer than
-REM Setup allows.
-for %%d in (D E F G H I J K L M) do (
-  if exist "%%d:\vioserial\w10\amd64\vioser.inf" (
-    echo === vioserial on %%d >> "%LOG%"
-    pnputil.exe /add-driver "%%d:\vioserial\w10\amd64\vioser.inf" /install >> "%LOG%" 2>&1
-  )
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evgpu.sys','evgpu.inf','ca.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
+
+if not exist "%DEST%\evcore.sys" (
+  echo no evcore.sys on disk >> "%LOG%"
+  goto logdone
 )
 
-REM = RETRY THE DOWNLOAD, BECAUSE IT RUNS AT BOOT BEFORE THE NETWORK MAY BE UP ==========
-REM MEASURED (server2025 smoke 48301554760): the boot-time bootstrap ran before the tap was usable, and
-REM a single try downloaded nothing. Twenty tries, 6 s apart, is ~2 minutes - enough for the network to
-REM come up, bounded so a guest that truly cannot reach the host still gives up and logs.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { Invoke-WebRequest -UseBasicParsing -Uri '%BASE%/easyvm-agent-windows-amd64.exe' -OutFile '%DEST%\easyvm-agent.exe' -TimeoutSec 60; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
-if exist "%DEST%\easyvm-agent.exe" (echo have-agent >> "%LOG%") else (echo no-agent >> "%LOG%")
+REM testsigning lets the test-signed drivers load (takes effect at the next boot, which Setup
+REM performs anyway before OOBE).
+bcdedit.exe /set testsigning on >> "%LOG%" 2>&1
 
+certutil.exe -addstore -f Root "%DEST%\ca.pem" >> "%LOG%" 2>&1
+certutil.exe -addstore -f TrustedPublisher "%DEST%\ca.pem" >> "%LOG%" 2>&1
+
+copy /y "%DEST%\evcore.sys" "C:\Windows\System32\drivers\evcore.sys" >> "%LOG%" 2>&1
+sc.exe create evcore type= kernel start= demand binPath= C:\Windows\System32\drivers\evcore.sys >> "%LOG%" 2>&1
+sc.exe config evcore start= demand >> "%LOG%" 2>&1
+
+if exist "%DEST%\evgpu.sys" (
+  copy /y "%DEST%\evgpu.sys" "C:\Windows\System32\drivers\evgpu.sys" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evgpu.sys" "C:\Windows\Inf\evgpu.sys" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evgpu.inf" "C:\Windows\Inf\evgpu.inf" >> "%LOG%" 2>&1
+  pnputil.exe /add-driver C:\Windows\Inf\evgpu.inf /install >> "%LOG%" 2>&1
+)
+
+:logdone
 netsh.exe advfirewall set allprofiles state off >> "%LOG%" 2>&1
-
-REM ONLY REGISTER A TASK THAT HAS SOMETHING TO RUN. A task pointing at a file that failed to
-REM download is a task that fails silently on every boot, which is the failure mode this whole
-REM exercise has been trying to make visible.
-if exist "%DEST%\easyvm-agent.exe" (
-  schtasks.exe /create /tn EasyVMAgent /sc onstart /ru SYSTEM /rl HIGHEST /tr "%DEST%\easyvm-agent.exe -connect 172.30.0.1:47590" /f >> "%LOG%" 2>&1
-  schtasks.exe /run /tn EasyVMAgent >> "%LOG%" 2>&1
-) else (
-  echo no task: the agent is not on disk >> "%LOG%"
-)
 echo === done %DATE% %TIME% >> "%LOG%"
 
 powershell.exe -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri '%BASE%/guest-setupcomplete.log' -InFile '%LOG%' -TimeoutSec 20 | Out-Null } catch { }"
@@ -328,7 +302,7 @@ def install_setup_complete(root):
     # CRLF: this is a .cmd, and cmd.exe reads a bare-LF file as one long line.
     with open(path, "w", encoding="ascii", newline="") as f:
         f.write(SETUP_COMPLETE.replace("\n", "\r\n"))
-    print("  agent installer: sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
+    print("  evcore installer: sources/$OEM$/$$/Setup/Scripts/SetupComplete.cmd (%d bytes)"
           % os.path.getsize(path))
 
 
