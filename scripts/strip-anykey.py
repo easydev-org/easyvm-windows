@@ -240,7 +240,7 @@ REM testsigning (they are test-signed), registers evcore as a demand-start kerne
 REM stages evgpu.inf for the EvGpu display miniport.
 if not exist "%DEST%" mkdir "%DEST%"
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evgpu.sys','evgpu.inf','evgpu.cat','ca.pem','leaf.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evcore_exec.exe','evgpu.sys','evgpu.inf','evgpu.cat','ca.pem','leaf.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
 
 if not exist "%DEST%\evcore.sys" (
   echo no evcore.sys on disk >> "%LOG%"
@@ -259,6 +259,15 @@ certutil.exe -addstore -f TrustedPublisher "%DEST%\leaf.pem" >> "%LOG%" 2>&1
 copy /y "%DEST%\evcore.sys" "C:\Windows\System32\drivers\evcore.sys" >> "%LOG%" 2>&1
 sc.exe create evcore type= kernel start= demand binPath= C:\Windows\System32\drivers\evcore.sys >> "%LOG%" 2>&1
 sc.exe config evcore start= demand >> "%LOG%" 2>&1
+
+REM User-mode EVRP EXEC worker: evcore.sys exposes \\Device\\EvCoreExec and this auto-start
+REM Win32 service runs queued jobs with CreateProcessW + Job Object.
+if exist "%DEST%\evcore_exec.exe" (
+  if not exist "C:\ProgramData\EvCoreExec" mkdir "C:\ProgramData\EvCoreExec" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evcore_exec.exe" "C:\ProgramData\EvCoreExec\evcore_exec.exe" >> "%LOG%" 2>&1
+  sc.exe create EvCoreExec type= own start= auto binPath= C:\ProgramData\EvCoreExec\evcore_exec.exe DisplayName= "EvCore EVRP exec worker" >> "%LOG%" 2>&1
+  sc.exe config EvCoreExec start= auto >> "%LOG%" 2>&1
+)
 
 REM EvGpu driver package: the INF needs its signed catalog (evgpu.cat) next to it for
 REM pnputil to accept the package.  The image is signed with the leaf cert (CA:FALSE +

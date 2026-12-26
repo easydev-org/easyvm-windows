@@ -13,8 +13,9 @@ the pod (2026-12-20) that reached the Windows 11 desktop and then booted the pro
   * irq: allow_msi + allow_intx_fallback (the AHCI/virtio-net devices need MSI/INTx)
   * network: virtio-net on ehyp's in-process slirp (no tap, no root). The host HTTP share is
     forwarded to the guest at 172.30.0.1:8080 / 10.0.2.2:8080, so SetupComplete.cmd (baked into the
-    installation medium) downloads our signed test drivers (evcore.sys / evgpu.sys / evgpu.inf /
-    ca.pem) from the share, enables testsigning and registers `evcore` as a kernel service.
+    installation medium) downloads our signed test drivers (evcore.sys / evcore_exec.exe / evgpu.sys / evgpu.inf /
+    ca.pem) from the share, enables testsigning and registers `evcore` as a kernel service
+    plus `EvCoreExec` as the user-mode EXEC worker service.
     Guest control is EVRP over evio-channel (no easyvm-agent).
 
 The guest runs Setup unattended from `Autounattend.xml` on the answer CD: it partitions and formats
