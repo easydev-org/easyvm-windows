@@ -240,7 +240,7 @@ REM testsigning (they are test-signed), registers evcore as a demand-start kerne
 REM stages evgpu.inf for the EvGpu display miniport.
 if not exist "%DEST%" mkdir "%DEST%"
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evgpu.sys','evgpu.inf','ca.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evgpu.sys','evgpu.inf','evgpu.cat','ca.pem','leaf.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
 
 if not exist "%DEST%\evcore.sys" (
   echo no evcore.sys on disk >> "%LOG%"
@@ -253,15 +253,24 @@ bcdedit.exe /set testsigning on >> "%LOG%" 2>&1
 
 certutil.exe -addstore -f Root "%DEST%\ca.pem" >> "%LOG%" 2>&1
 certutil.exe -addstore -f TrustedPublisher "%DEST%\ca.pem" >> "%LOG%" 2>&1
+certutil.exe -addstore -f Root "%DEST%\leaf.pem" >> "%LOG%" 2>&1
+certutil.exe -addstore -f TrustedPublisher "%DEST%\leaf.pem" >> "%LOG%" 2>&1
 
 copy /y "%DEST%\evcore.sys" "C:\Windows\System32\drivers\evcore.sys" >> "%LOG%" 2>&1
 sc.exe create evcore type= kernel start= demand binPath= C:\Windows\System32\drivers\evcore.sys >> "%LOG%" 2>&1
 sc.exe config evcore start= demand >> "%LOG%" 2>&1
 
+REM EvGpu driver package: the INF needs its signed catalog (evgpu.cat) next to it for
+REM pnputil to accept the package.  The image is signed with the leaf cert (CA:FALSE +
+REM CodeSigning EKU) chained to ca.pem, which is installed in Root/TrustedPublisher above.
 if exist "%DEST%\evgpu.sys" (
   copy /y "%DEST%\evgpu.sys" "C:\Windows\System32\drivers\evgpu.sys" >> "%LOG%" 2>&1
   copy /y "%DEST%\evgpu.sys" "C:\Windows\Inf\evgpu.sys" >> "%LOG%" 2>&1
   copy /y "%DEST%\evgpu.inf" "C:\Windows\Inf\evgpu.inf" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evgpu.cat" "C:\Windows\Inf\evgpu.cat" >> "%LOG%" 2>&1
+  ping -n 45 127.0.0.1 > nul
+  sc.exe start DeviceInstall >> "%LOG%" 2>&1
+  ping -n 5 127.0.0.1 > nul
   pnputil.exe /add-driver C:\Windows\Inf\evgpu.inf /install >> "%LOG%" 2>&1
 )
 

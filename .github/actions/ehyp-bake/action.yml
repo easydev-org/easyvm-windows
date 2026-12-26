@@ -161,13 +161,15 @@ runs:
         d="$RUNNER_TEMP/ehyp-share"
         mkdir -p "$d"
         # Drivers are produced by easy-vm-virtio (shims/windows evcore.sys + evgpu/evgpu.sys +
-        # evgpu/evgpu.inf + test CA cert) and published to ghcr as drivers-windows. The guest's
-        # SetupComplete.cmd downloads them, sets testsigning and registers the evcore service.
-        for f in evcore.sys evgpu.sys evgpu.inf ca.pem; do
+        # evgpu/evgpu.inf + evgpu/evgpu.cat + CA + code-signing leaf cert) and published to ghcr
+        # as drivers-windows. The guest's SetupComplete.cmd downloads them, sets testsigning,
+        # trusts the CA/leaf and registers the evcore service + installs the EvGpu display driver.
+        for f in evcore.sys evgpu.sys evgpu.inf evgpu.cat ca.pem leaf.pem; do
           bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DRIVER_TAG" "$d/$f" 8
         done
         head -c2 "$d/evcore.sys" | grep -q MZ
         head -c2 "$d/evgpu.sys" | grep -q MZ
+        head -c4 "$d/evgpu.cat" | grep -q . || { echo "evgpu.cat missing"; exit 1; }
         ls -l "$d"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
 
