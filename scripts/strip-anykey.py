@@ -233,14 +233,14 @@ set DEST=C:\Windows\Temp\easyvm
 set BASE=http://172.30.0.1:8080/shared
 echo === SetupComplete.cmd %DATE% %TIME% >> "%LOG%"
 
-REM = evcore/evgpu instead of easyvm-agent ==========================================
+REM = evcore/evio-gpu instead of easyvm-agent ==========================================
 REM Guest control is EVRP over evio-channel (inside evcore.kext/evcore.sys), not a reverse
 REM TCP agent. SetupComplete downloads the signed test drivers from the host share, sets
 REM testsigning (they are test-signed), registers evcore as a demand-start kernel service and
-REM stages evgpu.inf for the EvGpu display miniport.
+REM stages evio-gpu.inf for the evio-gpu display miniport.
 if not exist "%DEST%" mkdir "%DEST%"
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evcore_exec.exe','evgpu.sys','evgpu.inf','evgpu.cat','ca.pem','leaf.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ try { foreach($f in @('evcore.sys','evcore_exec.exe','evio-gpu.sys','evio-gpu.inf','evio-gpu.cat','ca.pem','leaf.pem')){ Invoke-WebRequest -UseBasicParsing -Uri ('%BASE%/' + $f) -OutFile ('%DEST%\' + $f) -TimeoutSec 60 }; $ok=$true; 'downloaded after ' + $i + ' tries' } catch { 'try ' + $i + ': ' + $_.Exception.Message; Start-Sleep -Seconds 6 } }; if(-not $ok){ 'download FAILED after 20 tries' }" >> "%LOG%" 2>&1
 
 if not exist "%DEST%\evcore.sys" (
   echo no evcore.sys on disk >> "%LOG%"
@@ -269,18 +269,18 @@ if exist "%DEST%\evcore_exec.exe" (
   sc.exe config EvCoreExec start= auto >> "%LOG%" 2>&1
 )
 
-REM EvGpu driver package: the INF needs its signed catalog (evgpu.cat) next to it for
+REM evio-gpu driver package: the INF needs its signed catalog (evio-gpu.cat) next to it for
 REM pnputil to accept the package.  The image is signed with the leaf cert (CA:FALSE +
 REM CodeSigning EKU) chained to ca.pem, which is installed in Root/TrustedPublisher above.
-if exist "%DEST%\evgpu.sys" (
-  copy /y "%DEST%\evgpu.sys" "C:\Windows\System32\drivers\evgpu.sys" >> "%LOG%" 2>&1
-  copy /y "%DEST%\evgpu.sys" "C:\Windows\Inf\evgpu.sys" >> "%LOG%" 2>&1
-  copy /y "%DEST%\evgpu.inf" "C:\Windows\Inf\evgpu.inf" >> "%LOG%" 2>&1
-  copy /y "%DEST%\evgpu.cat" "C:\Windows\Inf\evgpu.cat" >> "%LOG%" 2>&1
+if exist "%DEST%\evio-gpu.sys" (
+  copy /y "%DEST%\evio-gpu.sys" "C:\Windows\System32\drivers\evio-gpu.sys" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evio-gpu.sys" "C:\Windows\Inf\evio-gpu.sys" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evio-gpu.inf" "C:\Windows\Inf\evio-gpu.inf" >> "%LOG%" 2>&1
+  copy /y "%DEST%\evio-gpu.cat" "C:\Windows\Inf\evio-gpu.cat" >> "%LOG%" 2>&1
   ping -n 45 127.0.0.1 > nul
   sc.exe start DeviceInstall >> "%LOG%" 2>&1
   ping -n 5 127.0.0.1 > nul
-  pnputil.exe /add-driver C:\Windows\Inf\evgpu.inf /install >> "%LOG%" 2>&1
+  pnputil.exe /add-driver C:\Windows\Inf\evio-gpu.inf /install >> "%LOG%" 2>&1
 )
 
 :logdone

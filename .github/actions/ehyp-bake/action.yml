@@ -29,7 +29,7 @@ inputs:
     required: false
     default: ''
   driver_tag:
-    description: 'ghcr tag holding the evcore.sys / evgpu.sys / evgpu.inf / ca.pem driver bundle.'
+    description: 'ghcr tag holding the evcore.sys / evio-gpu.sys / evio-gpu.inf / ca.pem driver bundle.'
     required: false
     default: 'drivers-windows'
   disks_repository:
@@ -149,7 +149,7 @@ runs:
         echo "answer=$d/answer.iso" >> "$GITHUB_OUTPUT"
         echo "virtio=$d/virtio-win.iso" >> "$GITHUB_OUTPUT"
 
-    - name: stage the evcore/evgpu drivers into the host share
+    - name: stage the evcore/evio-gpu drivers into the host share
       id: share
       shell: bash
       env:
@@ -161,7 +161,7 @@ runs:
         d="$RUNNER_TEMP/ehyp-share"
         mkdir -p "$d"
         # Drivers are produced by easy-vm-virtio (shims/windows evcore.sys + evcore_exec.exe +
-        # evgpu/evgpu.sys + evgpu/evgpu.inf + evgpu/evgpu.cat + CA + code-signing leaf cert) and
+        # evio-gpu/evio-gpu.sys + evio-gpu/evio-gpu.inf + evio-gpu/evio-gpu.cat + CA + code-signing leaf cert) and
         # published to ghcr as one drivers-windows.tar bundle. The guest's SetupComplete.cmd
         # downloads them, sets testsigning, trusts the CA/leaf and registers the evcore service
         # + EvCoreExec worker + installs the EvGpu display driver.
@@ -169,10 +169,10 @@ runs:
         tar -xf "$d/drivers-windows.tar" -C "$d"
         head -c2 "$d/evcore.sys" | grep -q MZ
         head -c2 "$d/evcore_exec.exe" | grep -q MZ
-        test -s "$d/evgpu.inf"
+        test -s "$d/evio-gpu.inf"
         test -s "$d/ca.pem" && test -s "$d/leaf.pem"
-        head -c2 "$d/evgpu.sys" | grep -q MZ
-        head -c4 "$d/evgpu.cat" | grep -q . || { echo "evgpu.cat missing"; exit 1; }
+        head -c2 "$d/evio-gpu.sys" | grep -q MZ
+        head -c4 "$d/evio-gpu.cat" | grep -q . || { echo "evio-gpu.cat missing"; exit 1; }
         ls -l "$d"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
 

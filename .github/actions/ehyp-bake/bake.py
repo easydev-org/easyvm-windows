@@ -13,8 +13,8 @@ the pod (2026-12-20) that reached the Windows 11 desktop and then booted the pro
   * irq: allow_msi + allow_intx_fallback (the AHCI/virtio-net devices need MSI/INTx)
   * network: virtio-net on ehyp's in-process slirp (no tap, no root). The host HTTP share is
     forwarded to the guest at 172.30.0.1:8080 / 10.0.2.2:8080, so SetupComplete.cmd (baked into the
-    installation medium) downloads our signed test drivers (evcore.sys / evcore_exec.exe / evgpu.sys / evgpu.inf /
-    evgpu.cat / ca.pem / leaf.pem) from the share, enables testsigning and registers `evcore` as a kernel service
+    installation medium) downloads our signed test drivers (evcore.sys / evcore_exec.exe / evio-gpu.sys / evio-gpu.inf /
+    evio-gpu.cat / ca.pem / leaf.pem) from the share, enables testsigning and registers `evcore` as a kernel service
     plus `EvCoreExec` as the user-mode EXEC worker service.
     Guest control is EVRP over evio-channel (no easyvm-agent).
 
@@ -164,7 +164,7 @@ def agent_cmd(path: str) -> dict:
 def wait_agent(timeout: float = 180.0) -> tuple[bool, str]:
     """Wait for EVRP over evio-channel (/healthz) to answer.
 
-    SetupComplete.cmd stages evcore.sys/evgpu.sys (from the host share), enables testsigning and
+    SetupComplete.cmd stages evcore.sys/evio-gpu.sys (from the host share), enables testsigning and
     registers the evcore kernel service; evcore starts EVRP over evio-channel at boot. Recorded, not
     fatal: the desktop is the bake's pass condition; EVRP is proved by the smoke workflow.
     """
