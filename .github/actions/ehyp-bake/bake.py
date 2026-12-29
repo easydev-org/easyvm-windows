@@ -98,7 +98,10 @@ serial_log = "{WORK}/console.log"
 cdroms = ["{WINDOWS_ISO}"]
 usb_cdroms = ["{ANSWER_ISO}", "{VIRTIO_ISO}"]
 [display]
-device = "stdvga"
+# virtio-vga (1af4:1050, class 0x0300): the evio-gpu Windows display driver (KMDOD) binds
+# this PCI function; stdvga (1234:1111) has no evio-gpu device.  The driver is installed from
+# SetupComplete (evio-gpu.inf) and takes over the scanout once bound.
+device = "virtio-vga"
 vnc = "127.0.0.1:6199"
 width = 1024
 height = 768

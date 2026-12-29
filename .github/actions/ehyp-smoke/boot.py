@@ -117,7 +117,9 @@ irqchip = "kernel"
 work_dir = "{WORK}"
 serial_log = "{WORK}/console.log"
 [display]
-device = "stdvga"
+# virtio-vga (1af4:1050): the evio-gpu Windows display driver binds this PCI function
+# (stdvga 1234:1111 has no evio-gpu device).  Same shape the bake uses.
+device = "virtio-vga"
 vnc = "127.0.0.1:6199"
 width = 1024
 height = 768
