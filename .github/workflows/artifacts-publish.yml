@@ -307,6 +307,11 @@ jobs:
           echo "path=$src" >> "$GITHUB_OUTPUT"
 
       - name: pack into a tar
+        # THE GUARD BELONGS HERE TOO: without it every row that was NOT asked for (wanted=no) still
+        # ran this step with an empty `src`, and `mv -f "" ...` failed the job (run 52406735230:
+        # 4 rows failed at "pack into a tar" with `mv: cannot stat ''` while iso-windows-11 was the
+        # only one that succeeded).
+        if: steps.wanted.outputs.wanted == 'yes'
         # EVERY PUBLISHED ASSET IS ONE TAR, AND THIS IS WHERE THAT STARTS.
         #
         # A LEG HAS ONE WAY TO PREPARE ITS WORK DIRECTORY: pull the named artifact, unpack it, delete
