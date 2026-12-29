@@ -286,7 +286,12 @@ if exist "%DEST%\evio-gpu.sys" (
   ping -n 45 127.0.0.1 > nul
   sc.exe start DeviceInstall >> "%LOG%" 2>&1
   ping -n 5 127.0.0.1 > nul
-  pnputil.exe /add-driver C:\Windows\Inf\evio-gpu.inf /install >> "%LOG%" 2>&1
+  REM PNputil wants the INF from the staging dir (with its catalog + .sys siblings), not from
+  REM C:\Windows\Inf: `pnputil /add-driver C:\Windows\Inf\evio-gpu.inf` always failed with
+  REM "The system cannot find the file specified" (measured on the locally baked windows-11-ehyp
+  REM disk), while `pnputil /add-driver C:\Windows\Temp\easyvm\evio-gpu.inf /install`
+  REM adds the package (oem7.inf) successfully.
+  pnputil.exe /add-driver "%DEST%\evio-gpu.inf" /install >> "%LOG%" 2>&1
 )
 
 :logdone
