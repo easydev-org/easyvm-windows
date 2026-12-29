@@ -257,8 +257,14 @@ certutil.exe -addstore -f Root "%DEST%\leaf.pem" >> "%LOG%" 2>&1
 certutil.exe -addstore -f TrustedPublisher "%DEST%\leaf.pem" >> "%LOG%" 2>&1
 
 copy /y "%DEST%\evcore.sys" "C:\Windows\System32\drivers\evcore.sys" >> "%LOG%" 2>&1
-sc.exe create evcore type= kernel start= demand binPath= C:\Windows\System32\drivers\evcore.sys >> "%LOG%" 2>&1
-sc.exe config evcore start= demand >> "%LOG%" 2>&1
+REM BOOT-START, NOT demand: the smoke's agent leg (/healthz over the evio-channel EVRP)
+REM probes the guest right after the desktop appears.  A demand-start kernel service is not
+REM loaded until someone runs `sc start evcore`, so EVRP never answered (run 52497271832:
+REM booted=true in 173 s but agent connected=False after 300 s).  start= boot makes DriverEntry
+REM run during boot, so EVRP is up before the desktop.  A boot-start driver with no matching
+REM hardware is fine: DriverEntry simply returns STATUS_SUCCESS when it finds nothing.
+sc.exe create evcore type= kernel start= boot binPath= C:\Windows\System32\drivers\evcore.sys >> "%LOG%" 2>&1
+sc.exe config evcore start= boot >> "%LOG%" 2>&1
 
 REM User-mode EVRP EXEC worker: evcore.sys exposes \\Device\\EvCoreExec and this auto-start
 REM Win32 service runs queued jobs with CreateProcessW + Job Object.
