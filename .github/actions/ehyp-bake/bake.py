@@ -197,6 +197,53 @@ def wait_agent(timeout: float = 180.0) -> tuple[bool, str]:
     return False, ""
 
 
+
+def setup_complete_done() -> bool:
+    """True when SetupComplete.cmd has finished (its uploaded log ends with '=== done')."""
+    if not SHARE_DIR:
+        return False
+    try:
+        data = pathlib.Path(SHARE_DIR, "guest-setupcomplete.log").read_text(errors="replace")
+    except OSError:
+        return False
+    return "=== done" in data
+
+
+def stop_ehyp(proc):
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            "http://%s/api/command" % LISTEN, method="POST",
+            data=b'{"command":"stop"}',
+            headers={"Content-Type": "application/json"}), timeout=10).read()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=20)
+    except Exception:
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            pass
+
+
+def cold_reboot(work: pathlib.Path, toml_path: pathlib.Path, env: dict, log):
+    """Fork a fresh ehyp on the same disk (fresh OVMF_VARS, fresh RAM).
+
+    WHY: after SetupComplete installs evio-gpu (the display driver), Windows switches the
+    scanout to the evio-gpu KMDOD and the firmware/virtio-vga scanout is black for the rest of
+    that boot. It is a real reboot that brings the OOBE up with the driver bound (and evcore
+    answering EVRP). Measured on the ghactrl runner (AMD EPYC 9V45): SetupComplete done at
+    15:05:56 -> frame 1024x768 mean 0 for the next 25 minutes -> stop + cold boot of the SAME
+    disk.raw -> 1600x900 desktop at 15:49, evio-gpu/evcore RUNNING, EVRP /healthz ok.
+    """
+    write_config(toml_path)
+    return subprocess.Popen(
+        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN],
+        stdout=log, stderr=subprocess.STDOUT, env=env,
+    )
+
+
 def is_desktop(s: dict) -> bool:
     # Measured on the pod (2026-12-20), 1280x800:
     #   firmware           mean  0
@@ -252,6 +299,11 @@ def main() -> int:
     stall_sig = None
     stall_changed = time.time()
     stalled = False
+    # Post-SetupComplete cold reboot (see cold_reboot): once SetupComplete has finished and the
+    # frame has stayed black for COLD_BLACK seconds, stop and cold-boot the same disk once.
+    cold_done = False
+    cold_since = None
+    COLD_BLACK = int(os.environ.get("EHYP_COLD_BLACK_SECS", "90"))
     try:
         server = FAMILY in ("windows-server2025", "server2025")
         while time.time() - started < TIMEOUT:
@@ -296,6 +348,20 @@ def main() -> int:
                 continue
             if int(time.time() - started) % 60 < 6:
                 print("t=%ds %s" % (int(time.time() - started), json.dumps(s)), flush=True)
+            if (not cold_done and not server and setup_complete_done()
+                    and s.get("pixels_nonblack", 0) < 5000 and s.get("mean", 0) < 1.0):
+                if cold_since is None:
+                    cold_since = time.time()
+                    print("setupcomplete done + black frame; cold reboot armed", flush=True)
+                elif time.time() - cold_since >= COLD_BLACK:
+                    print("COLD REBOOT: stopping ehyp and cold-booting the same disk (elapsed %ds)" % int(time.time() - started), flush=True)
+                    stop_ehyp(proc)
+                    proc = cold_reboot(WORK, toml_path, env, log)
+                    cold_done = True
+                    cold_since = None
+                    stall_sig = None
+                    stall_changed = time.time()
+                    continue
             if is_desktop(s):
                 # Require two consecutive desktop frames so a transient frame does not end the wait.
                 time.sleep(5)
