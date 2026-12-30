@@ -237,7 +237,10 @@ def cold_reboot(work: pathlib.Path, toml_path: pathlib.Path, env: dict, log):
     15:05:56 -> frame 1024x768 mean 0 for the next 25 minutes -> stop + cold boot of the SAME
     disk.raw -> 1600x900 desktop at 15:49, evio-gpu/evcore RUNNING, EVRP /healthz ok.
     """
-    write_config(toml_path)
+    # Do NOT call write_config(): it would copy the stock OVMF_VARS over the store the guest
+    # flushed on stop (BootOrder/Boot000B -> Windows Boot Manager on the hard disk). With a
+    # stock store OVMF boots the install DVD again (measured on the AMD ghactrl runner).
+    # The vars/machine.toml in WORK are already correct; just spawn a new ehyp on them.
     return subprocess.Popen(
         [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN],
         stdout=log, stderr=subprocess.STDOUT, env=env,
