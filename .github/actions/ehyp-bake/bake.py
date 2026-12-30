@@ -241,16 +241,11 @@ def cold_reboot(work: pathlib.Path, toml_path: pathlib.Path, env: dict, log):
     # flushed on stop (BootOrder/Boot000B -> Windows Boot Manager on the hard disk). With a
     # stock store OVMF boots the install DVD again and the unattended Setup re-formats the disk
     # (measured on the AMD ghactrl runner, 19:10: the ESP came back empty).
-    # Also drop the install media so that even a lost BootOrder can only fall back to the hard
-    # disk: the cold boot is a "finished install" boot, not an install boot.
-    import re
-    txt = toml_path.read_text()
-    txt = re.sub(r"^cdroms\s*=.*$\n?", "", txt, flags=re.M)
-    txt = re.sub(r"^usb_cdroms\s*=.*$\n?", "", txt, flags=re.M)
-    cold_toml = work / "machine_cold.toml"
-    cold_toml.write_text(txt)
+    # Keep the SAME machine.toml (install media still present): OVMF with the guest-flushed vars
+    # booted Boot000B -> Windows in 20 s (20:30, Intel ghactrl). A version with cdroms/usb_cdroms
+    # stripped hung at the TianoCore logo (no boot entry usable), so do not remove them.
     return subprocess.Popen(
-        [EHYP, "serve", "--config", str(cold_toml), "--listen", LISTEN],
+        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN],
         stdout=log, stderr=subprocess.STDOUT, env=env,
     )
 
