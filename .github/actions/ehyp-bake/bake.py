@@ -55,6 +55,20 @@ WINDOWS_ISO = os.environ["WINDOWS_ISO"]
 ANSWER_ISO = os.environ["ANSWER_ISO"]
 VIRTIO_ISO = os.environ["VIRTIO_ISO"]
 TIMEOUT = int(os.environ.get("INSTALL_TIMEOUT", "14400"))
+# A STALL WATCHDOG FOR THE 4-HOUR SILENT HANG.
+#
+# MEASURED on run 52635445999 (AMD runner, virtio-vga): the guest rebooted twice (0xCF9 at 23:36
+# and 23:58), started its third boot (virtio-pci-blk negotiated 00:08:20), and then produced
+# NOTHING for 2.5 hours: ehyp.log did not grow, the frame was the same 1280x800 / 7206-px freeze
+# frame, no `share: accepted` (SetupComplete was never reached). The loop just polled until the
+# 4-hour INSTALL_TIMEOUT and uploaded a screenshot of the frozen logo.
+#
+# So: if neither ehyp.log (host-side progress: BAR programming, virtio negotiations, reset, share
+# connections) nor the screenshot bytes changed for STALL_TIMEOUT seconds (default 30 min — the
+# quietest legit phase measured locally was 33 min between the 2nd reset and the share connection,
+# and its frame kept changing with the spinner), the VM is dead and we fail early with the evidence
+# instead of burning the runner for hours.
+STALL_TIMEOUT = int(os.environ.get("STALL_TIMEOUT", "1800"))
 DISK_GB = int(os.environ.get("DISK_GB", "128"))
 LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
 # AGENT_LISTEN removed: EVRP runs over evio-channel (listen = "evrp:")
@@ -233,6 +247,11 @@ def main() -> int:
     shot = None
     stats = {}
     last_png = None
+    # Stall watchdog state: last observed (ehyp.log size, screenshot bytes) + when it changed.
+    ehyp_log_path = WORK / "ehyp.log"
+    stall_sig = None
+    stall_changed = time.time()
+    stalled = False
     try:
         server = FAMILY in ("windows-server2025", "server2025")
         while time.time() - started < TIMEOUT:
@@ -257,6 +276,20 @@ def main() -> int:
             if not png:
                 continue
             last_png = png
+            if STALL_TIMEOUT > 0:
+                try:
+                    log_sz = ehyp_log_path.stat().st_size
+                except OSError:
+                    log_sz = 0
+                sig = (log_sz, hash(png))
+                if sig != stall_sig:
+                    stall_sig = sig
+                    stall_changed = time.time()
+                elif time.time() - stall_changed >= STALL_TIMEOUT:
+                    stalled = True
+                    print("STALL: no ehyp.log growth and no frame change for %ds (elapsed %ds)" % (
+                        int(time.time() - stall_changed), int(time.time() - started)), flush=True)
+                    break
             try:
                 s = analyse(png)
             except Exception:
@@ -322,7 +355,11 @@ def main() -> int:
     (WORK / "booted").write_text("true" if booted else "false")
     print(json.dumps(state))
     if not booted:
-        print("::error::the %s desktop was not reached within %ds" % (FAMILY, TIMEOUT))
+        if stalled:
+            print("::error::stalled: %s made no progress (ehyp.log and frame unchanged) for %ds" % (
+                FAMILY, STALL_TIMEOUT))
+        else:
+            print("::error::the %s desktop was not reached within %ds" % (FAMILY, TIMEOUT))
         return 1
     return 0
 
