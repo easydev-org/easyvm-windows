@@ -279,7 +279,15 @@ def is_desktop(s: dict) -> bool:
         return False
     if FAMILY == "windows-ltsc":
         return px > 1_000_000 and mean > 135.0
-    return px > 1_000_000 and mean > 170.0
+    # windows-11: measured on run 52849723628 (2026-12-30, 1024x768 after the SetupComplete cold
+    # reboot): the plain desktop (wallpaper + Recycle Bin + Edge + taskbar + Test Mode watermark)
+    # is mean 147.4 with white_frac 0.058, while the Setup language page is mean ~118 with
+    # white_frac ~0.36, OOBE "Please wait" mean ~0.2..0.3 and Installing mean < 45. The earlier
+    # reference frame (run 52479552097, 1280x800) was 203.7 with white_frac 0.43 because the
+    # Start menu was open. Accept either a bright frame (Start menu open) or a mean>130 frame
+    # with little white (plain desktop); both reject the Setup language page.
+    white = s.get("white_frac", 1.0)
+    return px > 750_000 and (mean > 170.0 or (mean > 130.0 and white < 0.15))
 
 
 def main() -> int:
