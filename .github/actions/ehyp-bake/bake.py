@@ -298,6 +298,9 @@ def main() -> int:
     write_config(toml_path)
     env = dict(os.environ)
     env["RUST_LOG"] = "info"
+    # Diagnostics: emit the guest RIP/CR3 sample lines (1 Hz) so a post-0xCF9 firmware hang can
+    # be read from ehyp.log (which code the guest is spinning in) instead of a silent black frame.
+    env.setdefault("EHYP_RIP_SAMPLE", "1")
     log = open(WORK / "ehyp.log", "wb")
     proc = subprocess.Popen(
         [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN],
